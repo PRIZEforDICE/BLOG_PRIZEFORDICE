@@ -12,6 +12,8 @@ import {
   FolderPlus,
   HardDrive,
   History,
+  Languages,
+  Loader2,
   Lock,
   LogOut,
   Menu,
@@ -48,6 +50,7 @@ import {
   verifyAdminAccess,
 } from '../services/cmsService';
 import { fetchMediaAssets } from '../services/mediaUploadService';
+import { autoTranslateArticle } from '../services/translationService';
 import {
   ActivityLogAction,
   ActivityLogEntry,
@@ -220,6 +223,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       setLoadingLogs(false);
     }
   }, []);
+
+  const [translatingArticleId, setTranslatingArticleId] = useState<string | null>(null);
 
   const userUid = user?.uid ?? null;
 
@@ -829,6 +834,41 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     }
   };
 
+  const handleAutoTranslateArticle = async (target: CmsArticle) => {
+    if (!user?.uid || translatingArticleId) return;
+    setTranslatingArticleId(target.id);
+    try {
+      const translated = await autoTranslateArticle(target, ['en', 'zh', 'ja', 'ko'], {
+        bypassCache: true,
+      });
+      const updated: CmsArticle = {
+        ...target,
+        translations: {
+          ...(target.translations || {}),
+          ...translated,
+        },
+      };
+      const saved = await saveArticleToPocketBase(updated, user.uid, {
+        customSummary: 'แปลบทความอัตโนมัติ (EN · ZH · JA · KO)',
+      });
+      setPocketBaseArticles((prev) => {
+        const idx = prev.findIndex((p) => p.id === saved.id);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = saved;
+          return copy;
+        }
+        return [saved, ...prev];
+      });
+      await Promise.all([onArticlesUpdated(), refreshLogs()]);
+      showToast(`แปลและบันทึก 4 ภาษาสำหรับ "${saved.title}" แล้ว`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'แปลบทความอัตโนมัติไม่สำเร็จ');
+    } finally {
+      setTranslatingArticleId(null);
+    }
+  };
+
   const handleCreateAdminAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingAdminRole(true);
@@ -887,10 +927,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         <div className="text-center space-y-4">
           <div className="h-10 w-[166px] overflow-hidden mx-auto">
             <img
-              src="/assets/aistudio/PRIZEFORDICE_BLOG_NEWLOGO_BK_92fcc448.png"
+              src="/assets/aistudio/d5adcf17-ee54-4ec4-bbed-2cbfff5836bb-Photoroom_744deb93.png"
               alt="PRIZE FOR DICE | BLOG"
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-[50%_48.5%] scale-[1.18]"
+              className="w-full h-full object-cover object-center scale-[1.22]"
             />
           </div>
           <p className="text-xs text-neutral-500">กำลังตรวจสอบสิทธิ์เข้าสู่ห้องจัดการเนื้อหา...</p>
@@ -918,10 +958,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             <div className="px-7 pt-8 pb-5 border-b border-neutral-100 space-y-3 text-center">
               <div className="h-11 w-[182px] overflow-hidden mx-auto">
                 <img
-                  src="/assets/aistudio/PRIZEFORDICE_BLOG_NEWLOGO_BK_92fcc448.png"
+                  src="/assets/aistudio/d5adcf17-ee54-4ec4-bbed-2cbfff5836bb-Photoroom_744deb93.png"
                   alt="PRIZE FOR DICE | BLOG"
                   referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover object-[50%_48.5%] scale-[1.18]"
+                  className="w-full h-full object-cover object-center scale-[1.22]"
                 />
               </div>
               <div>
@@ -1004,10 +1044,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         <div className="text-center space-y-4">
           <div className="h-10 w-[166px] overflow-hidden mx-auto">
             <img
-              src="/assets/aistudio/PRIZEFORDICE_BLOG_NEWLOGO_BK_92fcc448.png"
+              src="/assets/aistudio/d5adcf17-ee54-4ec4-bbed-2cbfff5836bb-Photoroom_744deb93.png"
               alt="PRIZE FOR DICE | BLOG"
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-[50%_48.5%] scale-[1.18]"
+              className="w-full h-full object-cover object-center scale-[1.22]"
             />
           </div>
           <p className="text-xs text-neutral-500">
@@ -1201,10 +1241,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 className="inline-flex items-center shrink-0 overflow-hidden h-9 sm:h-10 w-[138px] sm:w-[154px] xl:w-[168px] rounded-[6px] transition-opacity duration-300 hover:opacity-75 cursor-pointer"
               >
                 <img
-                  src="/assets/aistudio/PRIZEFORDICE_BLOG_NEWLOGO_BK_92fcc448.png"
+                  src="/assets/aistudio/d5adcf17-ee54-4ec4-bbed-2cbfff5836bb-Photoroom_744deb93.png"
                   alt="PRIZE FOR DICE | BLOG"
                   referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover object-[50%_48.5%] scale-[1.18]"
+                  className="w-full h-full object-cover object-center scale-[1.22]"
                 />
               </button>
 
@@ -2765,14 +2805,33 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               <SequentialUnderlineText text={item.title} />
                             </h2>
                           </button>
+                          <div className="mt-2.5 flex items-center gap-1.5 text-[10px]">
+                            {(['en', 'zh', 'ja', 'ko'] as const).map((code) => {
+                              const hasLang = Boolean(
+                                item.translations?.[code]?.title?.trim()
+                              );
+                              return (
+                                <span
+                                  key={code}
+                                  className={`px-1.5 py-0.5 rounded uppercase font-semibold ${
+                                    hasLang
+                                      ? 'bg-[#7C3AED]/10 text-[#7C3AED]'
+                                      : 'bg-neutral-100 text-neutral-400'
+                                  }`}
+                                >
+                                  {code}
+                                </span>
+                              );
+                            })}
+                          </div>
                         </div>
 
                         <div className="mt-4 pt-3 border-t border-neutral-100 flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleOpenEditArticle(item)}
-                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[9px] bg-[#111111] hover:bg-[#7C3AED] text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] bg-[#111111] hover:bg-[#7C3AED] text-white text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
                             >
                               <Pencil className="w-3 h-3" />
                               <span>แก้ไข</span>
@@ -2788,6 +2847,21 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           </div>
 
                           <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={Boolean(translatingArticleId)}
+                              onClick={() => handleAutoTranslateArticle(item)}
+                              aria-label="แปลบทความอัตโนมัติ 4 ภาษา"
+                              title="แปลบทความอัตโนมัติ (EN · ZH · JA · KO) และบันทึกทันที"
+                              className="w-8 h-8 rounded-[9px] border border-black/[0.08] hover:border-[#7C3AED] text-neutral-600 hover:text-[#7C3AED] inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {translatingArticleId === item.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7C3AED]" />
+                              ) : (
+                                <Languages className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+
                             <button
                               type="button"
                               onClick={() => handleCopyArticleLink(item.id)}

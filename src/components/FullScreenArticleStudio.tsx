@@ -125,10 +125,10 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
           <div className="hidden md:flex items-center gap-2.5 min-w-0">
             <div className="h-7 w-[116px] overflow-hidden shrink-0">
               <img
-                src="/assets/aistudio/PRIZEFORDICE_BLOG_NEWLOGO_BK_92fcc448.png"
+                src="/assets/aistudio/d5adcf17-ee54-4ec4-bbed-2cbfff5836bb-Photoroom_744deb93.png"
                 alt="PRIZE FOR DICE | BLOG"
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover object-[50%_48.5%] scale-[1.18]"
+                className="w-full h-full object-cover object-center scale-[1.22]"
               />
             </div>
             <span className="text-neutral-300" aria-hidden="true">/</span>
@@ -353,10 +353,10 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
                     <div className="flex items-center gap-5 min-w-0">
                       <div className="h-8 w-[132px] overflow-hidden shrink-0">
                         <img
-                          src="/assets/aistudio/PRIZEFORDICE_BLOG_NEWLOGO_BK_92fcc448.png"
+                          src="/assets/aistudio/d5adcf17-ee54-4ec4-bbed-2cbfff5836bb-Photoroom_744deb93.png"
                           alt="PRIZE FOR DICE | BLOG"
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover object-[50%_48.5%] scale-[1.18]"
+                          className="w-full h-full object-cover object-center scale-[1.22]"
                         />
                       </div>
                       {previewViewport === 'desktop' && (

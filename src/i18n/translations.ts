@@ -1,4 +1,5 @@
 import { EditorialEntry } from '../data/candycloverData';
+import { getCachedArticleTranslation } from '../services/translationService';
 import {
   DEFAULT_SITE_SETTINGS,
   getCategoryDisplayLabel,
@@ -90,6 +91,11 @@ export interface UiCopy {
   supportBody: string;
   copyLink: string;
   allThingsSubtitle: string;
+  autoTranslating: string;
+  autoTranslatedLabel: string;
+  viewOriginalLabel: string;
+  originalBadge: string;
+  translateToLabel: string;
 }
 
 const UI_DICTIONARY: Record<SiteLanguage, UiCopy> = {
@@ -137,6 +143,11 @@ const UI_DICTIONARY: Record<SiteLanguage, UiCopy> = {
     supportBody: 'ทุกกำลังใจช่วยให้เราบันทึกเรื่องราวของ DICE และ PRIZE ต่อไปได้เสมอ',
     copyLink: 'คัดลอกลิงก์',
     allThingsSubtitle: 'คู่มือแฟนคลับ จดหมาย วันครบรอบ และเรื่องราวรอบวง DICE',
+    autoTranslating: 'กำลังแปลบทความอัตโนมัติ...',
+    autoTranslatedLabel: 'แปลอัตโนมัติ',
+    viewOriginalLabel: 'ดูต้นฉบับ',
+    originalBadge: 'ต้นฉบับ',
+    translateToLabel: 'แปลบทความ',
   },
   en: {
     navDiscography: 'DISCOGRAPHY & LYRICS',
@@ -182,6 +193,11 @@ const UI_DICTIONARY: Record<SiteLanguage, UiCopy> = {
     supportBody: 'Every contribution helps us keep documenting DICE & PRIZE stories.',
     copyLink: 'Copy Link',
     allThingsSubtitle: 'Fan guides, open letters, anniversaries, and stories across the T-POP scene.',
+    autoTranslating: 'Auto-translating article...',
+    autoTranslatedLabel: 'Auto-translated',
+    viewOriginalLabel: 'Original',
+    originalBadge: 'Original',
+    translateToLabel: 'Translate',
   },
   zh: {
     navDiscography: '音乐作品与歌词',
@@ -227,6 +243,11 @@ const UI_DICTIONARY: Record<SiteLanguage, UiCopy> = {
     supportBody: '每一份支持都能帮助我们持续记录 DICE 与 PRIZE 的故事。',
     copyLink: '复制链接',
     allThingsSubtitle: '面向 PRIZE 的入坑指南、致信、出道周年纪念与 T-POP 观察记录。',
+    autoTranslating: '正在自动翻译文章...',
+    autoTranslatedLabel: '自动翻译',
+    viewOriginalLabel: '查看原文',
+    originalBadge: '原文',
+    translateToLabel: '翻译文章',
   },
   ja: {
     navDiscography: 'ディスコグラフィ & 歌詞',
@@ -272,6 +293,11 @@ const UI_DICTIONARY: Record<SiteLanguage, UiCopy> = {
     supportBody: '皆さまの応援が DICE と PRIZE の記録を続ける力になります。',
     copyLink: 'リンクをコピー',
     allThingsSubtitle: 'ファンガイド、アニバーサリー記録、手紙、T-POP シーン特集。',
+    autoTranslating: '記事を自動翻訳中...',
+    autoTranslatedLabel: '自動翻訳',
+    viewOriginalLabel: '原文',
+    originalBadge: '原文',
+    translateToLabel: '翻訳',
   },
   ko: {
     navDiscography: '음반 & 가사',
@@ -317,6 +343,11 @@ const UI_DICTIONARY: Record<SiteLanguage, UiCopy> = {
     supportBody: '여러분의 응원이 DICE와 PRIZE의 이야기를 계속 기록하는 힘이 됩니다.',
     copyLink: '링크 복사',
     allThingsSubtitle: 'PRIZE 입문 가이드, 데뷔 기념 아카이브, 팬 레터 및 T-POP 이야기.',
+    autoTranslating: '기사를 자동 번역하는 중...',
+    autoTranslatedLabel: '자동 번역됨',
+    viewOriginalLabel: '원문 보기',
+    originalBadge: '원문',
+    translateToLabel: '번역',
   },
 };
 
@@ -849,17 +880,54 @@ export function localizeReadTime(readTime: string, lang: SiteLanguage): string {
   }
 }
 
+export function hasStaticArticleCardTranslation(
+  entry: EditorialEntry,
+  lang: SiteLanguage
+): boolean {
+  if (lang === 'th') return true;
+  if (entry.translations?.[lang]?.title?.trim()) return true;
+  if (DEFAULT_ARTICLE_TRANSLATIONS[entry.id]?.[lang]?.title) return true;
+  const cached = getCachedArticleTranslation(entry, lang);
+  return Boolean(cached?.title?.trim());
+}
+
+export function hasFullArticleTranslation(
+  entry: EditorialEntry,
+  lang: SiteLanguage
+): boolean {
+  if (lang === 'th') return true;
+  const custom = entry.translations?.[lang];
+  if (custom?.title?.trim() && Array.isArray(custom.body) && custom.body.some((p) => p.trim().length > 0)) {
+    return true;
+  }
+  const fallback = DEFAULT_ARTICLE_TRANSLATIONS[entry.id]?.[lang];
+  if (fallback?.title && Array.isArray(fallback.body) && fallback.body.length > 0) {
+    return true;
+  }
+  const cached = getCachedArticleTranslation(entry, lang);
+  return Boolean(
+    cached?.title?.trim() && Array.isArray(cached.body) && cached.body.some((p) => p.trim().length > 0)
+  );
+}
+
 export function localizeArticleEntry<T extends EditorialEntry>(entry: T, lang: SiteLanguage): T {
   const readTime = localizeReadTime(entry.readTime, lang);
+  const cachedLoc = getCachedArticleTranslation(entry, lang);
+
   if (lang === 'th') {
     const customTh = entry.translations?.th;
-    if (!customTh) return { ...entry, readTime };
+    if (!customTh && !cachedLoc) return { ...entry, readTime };
     return {
       ...entry,
-      title: customTh.title?.trim() || entry.title,
-      leadHeading: customTh.leadHeading?.trim() || entry.leadHeading,
-      excerpt: customTh.excerpt?.trim() || entry.excerpt,
-      body: customTh.body && customTh.body.length > 0 ? customTh.body : entry.body,
+      title: customTh?.title?.trim() || cachedLoc?.title?.trim() || entry.title,
+      leadHeading: customTh?.leadHeading?.trim() || cachedLoc?.leadHeading?.trim() || entry.leadHeading,
+      excerpt: customTh?.excerpt?.trim() || cachedLoc?.excerpt?.trim() || entry.excerpt,
+      body:
+        customTh?.body && customTh.body.some((p) => p.trim().length > 0)
+          ? customTh.body
+          : cachedLoc?.body && cachedLoc.body.some((p) => p.trim().length > 0)
+            ? cachedLoc.body
+            : entry.body,
       readTime,
     };
   }
@@ -869,15 +937,21 @@ export function localizeArticleEntry<T extends EditorialEntry>(entry: T, lang: S
 
   return {
     ...entry,
-    title: customLoc?.title?.trim() || fallbackLoc?.title || entry.title,
-    leadHeading: customLoc?.leadHeading?.trim() || fallbackLoc?.leadHeading || entry.leadHeading,
-    excerpt: customLoc?.excerpt?.trim() || fallbackLoc?.excerpt || entry.excerpt,
+    title: customLoc?.title?.trim() || cachedLoc?.title?.trim() || fallbackLoc?.title || entry.title,
+    leadHeading:
+      customLoc?.leadHeading?.trim() ||
+      cachedLoc?.leadHeading?.trim() ||
+      fallbackLoc?.leadHeading ||
+      entry.leadHeading,
+    excerpt: customLoc?.excerpt?.trim() || cachedLoc?.excerpt?.trim() || fallbackLoc?.excerpt || entry.excerpt,
     body:
       customLoc?.body && customLoc.body.some((p) => p.trim().length > 0)
         ? customLoc.body
-        : fallbackLoc?.body && fallbackLoc.body.length > 0
-          ? fallbackLoc.body
-          : entry.body,
+        : cachedLoc?.body && cachedLoc.body.some((p) => p.trim().length > 0)
+          ? cachedLoc.body
+          : fallbackLoc?.body && fallbackLoc.body.length > 0
+            ? fallbackLoc.body
+            : entry.body,
     readTime,
   };
 }

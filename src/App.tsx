@@ -25,12 +25,17 @@ import { AdminPage } from './components/AdminPage';
 import {
   getInitialSiteLanguage,
   getUiCopy,
+  hasStaticArticleCardTranslation,
   localizeArticleEntry,
   localizeCategoryLabel,
   localizeSiteSettings,
   persistSiteLanguage,
   SiteLanguage,
 } from './i18n/translations';
+import {
+  autoTranslateArticleSummaries,
+  subscribeAutoTranslations,
+} from './services/translationService';
 import {
   AdminCardOverlay,
   AdminFloatingBar,
@@ -190,10 +195,17 @@ export default function App() {
     () => !checkIsAdminUrl() && !checkIsDiscographyUrl() && checkIsLatestUrl()
   );
   const [lang, setLang] = useState<SiteLanguage>(() => getInitialSiteLanguage());
+  const [translationCacheVersion, setTranslationCacheVersion] = useState(0);
 
   useEffect(() => {
     persistSiteLanguage(lang);
   }, [lang]);
+
+  useEffect(() => {
+    return subscribeAutoTranslations(() => {
+      setTranslationCacheVersion((v) => v + 1);
+    });
+  }, []);
 
   const [isCriticRoute, setIsCriticRoute] = useState<boolean>(
     () =>
@@ -865,43 +877,52 @@ export default function App() {
 
   const localizedLatestPosts = useMemo(
     () => latestPosts.map((entry) => localizeArticleEntry(entry, lang)),
-    [lang, latestPosts]
+    [lang, latestPosts, translationCacheVersion]
   );
 
   const localizedArirangLyrics = useMemo(
     () => arirangLyrics.map((entry) => localizeArticleEntry(entry, lang)),
-    [arirangLyrics, lang]
+    [arirangLyrics, lang, translationCacheVersion]
   );
 
   const localizedStoryCards = useMemo(
     () => storyCards.map((entry) => localizeArticleEntry(entry, lang)),
-    [lang, storyCards]
+    [lang, storyCards, translationCacheVersion]
   );
 
   const localizedStoryArchiveList = useMemo(
     () => storyArchiveList.map((entry) => localizeArticleEntry(entry, lang)),
-    [lang, storyArchiveList]
+    [lang, storyArchiveList, translationCacheVersion]
   );
 
   const localizedCriticInterviewItems = useMemo(
     () => criticInterviewItems.map((entry) => localizeArticleEntry(entry, lang)),
-    [criticInterviewItems, lang]
+    [criticInterviewItems, lang, translationCacheVersion]
   );
 
   const localizedAllThingsBtsItems = useMemo(
     () => allThingsBtsItems.map((entry) => localizeArticleEntry(entry, lang)),
-    [allThingsBtsItems, lang]
+    [allThingsBtsItems, lang, translationCacheVersion]
   );
 
   const localizedAllArchiveItems = useMemo(
     () => allArchiveItems.map((entry) => localizeArticleEntry(entry, lang)),
-    [allArchiveItems, lang]
+    [allArchiveItems, lang, translationCacheVersion]
   );
 
   const localizedLatestFeedItems = useMemo(
     () => latestFeedItems.map((entry) => localizeArticleEntry(entry, lang)),
-    [lang, latestFeedItems]
+    [lang, latestFeedItems, translationCacheVersion]
   );
+
+  useEffect(() => {
+    if (lang === 'th' || isAdminRoute || allArchiveItems.length === 0) return;
+    const missing = allArchiveItems.filter(
+      (entry) => !hasStaticArticleCardTranslation(entry, lang)
+    );
+    if (missing.length === 0) return;
+    void autoTranslateArticleSummaries(missing, lang);
+  }, [allArchiveItems, isAdminRoute, lang]);
 
   const latestLead = localizedLatestPosts[0];
   const latestSecondary = localizedLatestPosts.slice(1, 5);
@@ -965,7 +986,7 @@ export default function App() {
 
   const localizedSelectedEntry = useMemo(
     () => (effectiveSelectedEntry ? localizeArticleEntry(effectiveSelectedEntry, lang) : null),
-    [effectiveSelectedEntry, lang]
+    [effectiveSelectedEntry, lang, translationCacheVersion]
   );
 
   const relatedForSelected = useMemo(() => {
@@ -1100,6 +1121,7 @@ export default function App() {
                 >
                   <ArticlePage
                     entry={localizedSelectedEntry}
+                    sourceEntry={effectiveSelectedEntry ?? undefined}
                     relatedEntries={relatedForSelected}
                     categories={effectiveCategories}
                     lang={lang}
@@ -2263,10 +2285,10 @@ export default function App() {
               className="inline-flex items-center shrink-0 overflow-hidden h-6 w-[98px] cursor-pointer transition-opacity duration-300 hover:opacity-75"
             >
               <img
-                src="/assets/aistudio/PRIZEFORDICE_BLOG_NEWLOGO_BK_92fcc448.png"
+                src="/assets/aistudio/d5adcf17-ee54-4ec4-bbed-2cbfff5836bb-Photoroom_744deb93.png"
                 alt="PRIZE FOR DICE | BLOG"
                 referrerPolicy="no-referrer"
-                className="w-full h-full object-cover object-[50%_48.5%] scale-[1.18]"
+                className="w-full h-full object-cover object-center scale-[1.22]"
               />
             </button>
             <span className="hidden sm:inline text-neutral-300" aria-hidden="true">·</span>

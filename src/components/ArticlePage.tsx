@@ -1,12 +1,20 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Pencil, Share2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check, Languages, Loader2, Pencil, Share2 } from 'lucide-react';
 import { motion, useScroll, useSpring, useTransform } from 'motion/react';
 import { EditorialEntry } from '../data/candycloverData';
 import {
   getUiCopy,
+  hasFullArticleTranslation,
+  LANGUAGE_OPTIONS,
+  localizeArticleEntry,
   localizeCategoryLabel,
+  localizeReadTime,
   SiteLanguage,
 } from '../i18n/translations';
+import {
+  autoTranslateArticle,
+  subscribeAutoTranslations,
+} from '../services/translationService';
 import {
   getArticleShareUrl,
   SiteCategoryItem,
@@ -18,6 +26,7 @@ import { renderRichBodyBlocks } from '../utils/richText';
 
 interface ArticlePageProps {
   entry: EditorialEntry;
+  sourceEntry?: EditorialEntry;
   relatedEntries: EditorialEntry[];
   categories?: SiteCategoryItem[];
   lang?: SiteLanguage;
@@ -32,6 +41,7 @@ interface ArticlePageProps {
 
 export const ArticlePage: React.FC<ArticlePageProps> = ({
   entry,
+  sourceEntry,
   relatedEntries,
   categories,
   lang = 'th',
@@ -43,7 +53,94 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
   backLabel,
   onSelectEntry,
 }) => {
-  const ui = getUiCopy(lang);
+  const canonicalEntry = sourceEntry || entry;
+  const [articleLang, setArticleLang] = useState<SiteLanguage>(lang);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [cacheTick, setCacheTick] = useState(0);
+  const [translatingLang, setTranslatingLang] = useState<SiteLanguage | null>(null);
+  const [translateErr, setTranslateErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    setArticleLang(lang);
+    setShowOriginal(false);
+    setTranslateErr(null);
+  }, [canonicalEntry.id, lang]);
+
+  useEffect(() => {
+    return subscribeAutoTranslations(() => {
+      setCacheTick((t) => t + 1);
+    });
+  }, []);
+
+  const sourceHasThai = /[\u0E00-\u0E7F]/.test(
+    `${canonicalEntry.title} ${canonicalEntry.excerpt || ''}`
+  );
+
+  const triggerArticleTranslation = React.useCallback(
+    async (target: SiteLanguage) => {
+      if (previewMode) return;
+      if (target === 'th' && sourceHasThai) return;
+      if (hasFullArticleTranslation(canonicalEntry, target)) return;
+
+      setTranslatingLang(target);
+      setTranslateErr(null);
+      try {
+        await autoTranslateArticle(canonicalEntry, [target]);
+        setCacheTick((t) => t + 1);
+      } catch (err) {
+        setTranslateErr(
+          err instanceof Error ? err.message : 'ไม่สามารถแปลบทความอัตโนมัติได้ในขณะนี้'
+        );
+      } finally {
+        setTranslatingLang((curr) => (curr === target ? null : curr));
+      }
+    },
+    [canonicalEntry, previewMode, sourceHasThai]
+  );
+
+  useEffect(() => {
+    if (previewMode || showOriginal) return;
+    if (articleLang === 'th' && sourceHasThai) return;
+    if (hasFullArticleTranslation(canonicalEntry, articleLang)) return;
+
+    let cancelled = false;
+    setTranslatingLang(articleLang);
+    setTranslateErr(null);
+    autoTranslateArticle(canonicalEntry, [articleLang])
+      .then(() => {
+        if (!cancelled) setCacheTick((t) => t + 1);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setTranslateErr(
+            err instanceof Error ? err.message : 'ไม่สามารถแปลบทความอัตโนมัติได้ในขณะนี้'
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setTranslatingLang((curr) => (curr === articleLang ? null : curr));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [articleLang, canonicalEntry, previewMode, showOriginal, sourceHasThai]);
+
+  const displayedEntry = useMemo(() => {
+    if (previewMode) return entry;
+    if (showOriginal) {
+      return {
+        ...canonicalEntry,
+        readTime: localizeReadTime(canonicalEntry.readTime, articleLang),
+      };
+    }
+    return localizeArticleEntry(canonicalEntry, articleLang);
+    // cacheTick ensures cached auto-translations apply immediately once fetched
+  }, [articleLang, cacheTick, canonicalEntry, entry, previewMode, showOriginal]);
+
+  const ui = getUiCopy(articleLang);
   const resolvedBackLabel = backLabel || ui.backToHome;
   const [copied, setCopied] = useState(false);
   const [heroLoaded, setHeroLoaded] = useState(false);
@@ -69,7 +166,7 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
     } else {
       setHeroLoaded(false);
     }
-  }, [entry.id, entry.image]);
+  }, [displayedEntry.id, displayedEntry.image]);
 
   // Fade hero headline, author & scroll indicator out smoothly as user scrolls down
   const titleOpacity = useTransform(smoothHeroProgress, [0, 0.42], [1, 0]);
@@ -78,14 +175,14 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
   const titlePointerEvents = useTransform(titleOpacity, (v) => (v < 0.08 ? 'none' : 'auto'));
 
   const heroImage =
-    entry.image ||
-    entry.inlineImage ||
+    displayedEntry.image ||
+    displayedEntry.inlineImage ||
     '/src/assets/images/story_editorial_portrait_1797353476552.jpg';
 
-  const bodyImage = entry.inlineImage || entry.image;
+  const bodyImage = displayedEntry.inlineImage || displayedEntry.image;
 
   const handleShare = () => {
-    const shareUrl = getArticleShareUrl(entry.id);
+    const shareUrl = getArticleShareUrl(displayedEntry.id);
     navigator.clipboard?.writeText(shareUrl);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
@@ -109,7 +206,7 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
           <img
             ref={heroImgRef}
             src={heroImage}
-            alt={entry.title}
+            alt={displayedEntry.title}
             referrerPolicy="no-referrer"
             onLoad={() => setHeroLoaded(true)}
             className={`w-full h-full object-cover object-center transition-all duration-[2100ms] ease-[cubic-bezier(0.12,1,0.24,1)] ${
@@ -138,7 +235,7 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
             transition={{ duration: 1.5, delay: 0.14, ease: [0.12, 1, 0.24, 1] }}
             className="text-xs font-medium tracking-[0.2em] uppercase text-white/80"
           >
-            {localizeCategoryLabel(entry.category, categories, lang)}
+            {localizeCategoryLabel(displayedEntry.category, categories, articleLang)}
           </motion.span>
 
           <motion.h1
@@ -147,7 +244,7 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
             transition={{ duration: 1.9, delay: 0.26, ease: [0.12, 1, 0.24, 1] }}
             className="text-2xl sm:text-4xl lg:text-[48px] font-bold text-white leading-[1.3] max-w-3xl text-balance drop-shadow-[0_2px_20px_rgba(0,0,0,0.45)]"
           >
-            {entry.title}
+            {displayedEntry.title}
           </motion.h1>
 
           {/* Clean Unboxed Editorial Byline */}
@@ -157,11 +254,11 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
             transition={{ duration: 1.7, delay: 0.42, ease: [0.12, 1, 0.24, 1] }}
             className="flex flex-wrap items-center justify-center gap-2 text-xs text-white/85 pt-2"
           >
-            <span className="font-medium text-white">{entry.author}</span>
+            <span className="font-medium text-white">{displayedEntry.author}</span>
             <span aria-hidden="true">·</span>
-            <span className="tabular-nums">{entry.date}</span>
+            <span className="tabular-nums">{displayedEntry.date}</span>
             <span aria-hidden="true">·</span>
-            <span>{entry.readTime}</span>
+            <span>{displayedEntry.readTime}</span>
           </motion.div>
         </motion.div>
 
@@ -220,6 +317,74 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
       {/* ARTICLE EDITORIAL BODY */}
       <section id="article-body" className="bg-white py-14 sm:py-20">
         <div className="max-w-[840px] mx-auto px-4 sm:px-8 space-y-6">
+          {/* Compact Editorial Auto-Translate Strip */}
+          {!previewMode && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-neutral-200/80 text-xs">
+              <div className="flex items-center gap-2 text-neutral-600 min-w-0">
+                {translatingLang ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 text-[#7C3AED] animate-spin shrink-0" />
+                    <span className="font-medium text-[#7C3AED]">{ui.autoTranslating}</span>
+                  </>
+                ) : (
+                  <>
+                    <Languages className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                    <span className="font-medium text-neutral-700">
+                      {showOriginal
+                        ? ui.originalBadge
+                        : articleLang !== 'th' || !sourceHasThai
+                          ? ui.autoTranslatedLabel
+                          : ui.translateToLabel}
+                    </span>
+                    {translateErr && (
+                      <span className="text-red-600 text-[11px] truncate">{translateErr}</span>
+                    )}
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShowOriginal(true)}
+                  className={`px-2.5 py-1 rounded-[7px] text-[11px] font-medium transition-colors cursor-pointer ${
+                    showOriginal
+                      ? 'bg-[#111111] text-white'
+                      : 'text-neutral-500 hover:text-[#111111] hover:bg-neutral-100'
+                  }`}
+                >
+                  {ui.viewOriginalLabel}
+                </button>
+                <span className="text-neutral-300 px-0.5" aria-hidden="true">·</span>
+                {LANGUAGE_OPTIONS.map((opt) => {
+                  const active = !showOriginal && articleLang === opt.code;
+                  return (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      disabled={Boolean(translatingLang)}
+                      onClick={() => {
+                        setShowOriginal(false);
+                        setArticleLang(opt.code);
+                        if (opt.code !== 'th' || !sourceHasThai) {
+                          void triggerArticleTranslation(opt.code);
+                        }
+                      }}
+                      title={opt.nativeLabel}
+                      className={`px-2 py-1 rounded-[7px] text-[11px] font-semibold uppercase tracking-wide transition-colors cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? 'bg-[#7C3AED] text-white'
+                          : 'text-neutral-600 hover:text-[#111111] hover:bg-neutral-100'
+                      }`}
+                    >
+                      {opt.shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Bold Lead Heading */}
           <motion.h2
             initial={{ opacity: 0, y: 20 }}
@@ -228,7 +393,7 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
             transition={{ duration: 1.6, ease: [0.12, 1, 0.24, 1] }}
             className="text-xl sm:text-[27px] font-bold text-[#111111] leading-[1.42] tracking-tight text-balance"
           >
-            {entry.leadHeading || entry.excerpt}
+            {displayedEntry.leadHeading || displayedEntry.excerpt}
           </motion.h2>
 
           {/* First 2 Body Paragraphs */}
@@ -239,18 +404,18 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
             transition={{ duration: 1.65, delay: 0.14, ease: [0.12, 1, 0.24, 1] }}
             className="space-y-5 text-[15px] sm:text-base text-[#27272A] leading-[1.88]"
           >
-            {renderRichBodyBlocks(entry.body.slice(0, 2))}
+            {renderRichBodyBlocks(displayedEntry.body.slice(0, 2))}
           </motion.div>
 
           {/* Bilingual Lyrics Block (if applicable) */}
-          {(entry.originalLyrics || entry.thaiLyrics) && (
+          {(displayedEntry.originalLyrics || displayedEntry.thaiLyrics) && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 py-3">
-              {entry.originalLyrics && (
+              {displayedEntry.originalLyrics && (
                 <div className="p-5 rounded-lg bg-[#FAF8FF] border border-purple-100 space-y-4">
                   <div className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
                     {ui.songInfoHeading}
                   </div>
-                  {entry.originalLyrics.map((block, idx) => (
+                  {displayedEntry.originalLyrics.map((block, idx) => (
                     <div key={idx} className="space-y-1.5">
                       <div className="text-xs text-[#7C3AED] font-semibold">{block.label}</div>
                       {block.lines.map((line, lIdx) => (
@@ -263,12 +428,12 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
                 </div>
               )}
 
-              {entry.thaiLyrics && (
+              {displayedEntry.thaiLyrics && (
                 <div className="p-5 rounded-lg bg-[#FAF8FF] border border-purple-100 space-y-4">
                   <div className="text-xs font-semibold uppercase tracking-wider text-neutral-500">
                     {ui.linerNotesHeading}
                   </div>
-                  {entry.thaiLyrics.map((block, idx) => (
+                  {displayedEntry.thaiLyrics.map((block, idx) => (
                     <div key={idx} className="space-y-1.5">
                       <div className="text-xs text-[#7C3AED] font-semibold">{block.label}</div>
                       {block.lines.map((line, lIdx) => (
@@ -296,25 +461,25 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
                 <div className="w-full h-full will-change-transform transition-transform duration-[2200ms] ease-[cubic-bezier(0.12,1,0.24,1)] group-hover:scale-[1.09]">
                   <EditorialArtwork
                     image={bodyImage}
-                    alt={entry.inlineCaption || entry.title}
+                    alt={displayedEntry.inlineCaption || displayedEntry.title}
                   />
                 </div>
               </div>
               <figcaption className="text-xs text-neutral-500 text-center">
-                {entry.inlineCaption || defaultPhotoCredit}
+                {displayedEntry.inlineCaption || defaultPhotoCredit}
               </figcaption>
             </motion.figure>
           )}
 
           {/* Remaining Body Paragraphs */}
-          {entry.body.length > 2 && (
+          {displayedEntry.body.length > 2 && (
             <div className="space-y-5 text-[15px] sm:text-base text-[#27272A] leading-[1.88]">
-              {renderRichBodyBlocks(entry.body.slice(2))}
+              {renderRichBodyBlocks(displayedEntry.body.slice(2))}
             </div>
           )}
 
           {/* Flat Editorial ICYMI Callout Boxes matching reference article */}
-          {entry.callouts?.map((callout, idx) => (
+          {displayedEntry.callouts?.map((callout, idx) => (
             <div
               key={idx}
               className="my-7 rounded-[18px] bg-[#F5F2FA] px-5 sm:px-7 py-5 space-y-3"
@@ -329,9 +494,9 @@ export const ArticlePage: React.FC<ArticlePageProps> = ({
           ))}
 
           {/* Plain Editorial Bullet List matching reference */}
-          {entry.bulletHighlights && entry.bulletHighlights.length > 0 && (
+          {displayedEntry.bulletHighlights && displayedEntry.bulletHighlights.length > 0 && (
             <ul className="my-6 space-y-3 pl-5 list-disc marker:text-[#111111] text-[15px] sm:text-base text-[#27272A] leading-[1.85]">
-              {entry.bulletHighlights.map((item, idx) => (
+              {displayedEntry.bulletHighlights.map((item, idx) => (
                 <li key={idx}>
                   <span className="font-semibold text-[#111111] underline decoration-neutral-400 underline-offset-2">
                     {item.bold}

@@ -392,10 +392,10 @@ export const Header: React.FC<HeaderProps> = ({
             className="inline-flex items-center shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111] rounded-[6px] overflow-hidden h-9 sm:h-10 w-[138px] sm:w-[154px] xl:w-[168px] transition-opacity duration-400 hover:opacity-75"
           >
             <img
-              src="/assets/aistudio/PRIZEFORDICE_BLOG_NEWLOGO_BK_92fcc448.png"
+              src="/assets/aistudio/d5adcf17-ee54-4ec4-bbed-2cbfff5836bb-Photoroom_744deb93.png"
               alt="PRIZE FOR DICE | BLOG"
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-[50%_48.5%] scale-[1.18]"
+              className="w-full h-full object-cover object-center scale-[1.22]"
             />
           </a>
 
