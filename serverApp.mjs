@@ -89,23 +89,29 @@ async function withGeminiRetry(fn, maxRetries = 1) {
 }
 
 async function createTranslationInteraction(ai, params) {
+  let timer;
   try {
-    return await withGeminiRetry(
-      () =>
-        ai.interactions.create({
-          model: 'gemini-4-hydrogen',
-          system_instruction: params.system_instruction,
-          input: params.input,
-          generation_config: { thinking_level: 'low' },
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: params.schema,
-          },
-        }),
-      1
-    );
+    return await Promise.race([
+      ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction: params.system_instruction,
+        input: params.input,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        },
+      }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error('Primary model timeout');
+          err.status = 504;
+          reject(err);
+        }, 10000);
+      }),
+    ]);
   } catch (primaryErr) {
     const status = primaryErr?.status ?? primaryErr?.statusCode ?? primaryErr?.code;
     if (status === 503 || status === 429 || status === 500 || status === 504) {
@@ -126,6 +132,8 @@ async function createTranslationInteraction(ai, params) {
       );
     }
     throw primaryErr;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
