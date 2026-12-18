@@ -979,6 +979,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                 เข้าสู่ระบบด้วยบัญชีทีมงาน <span className="font-mono text-neutral-800">blog_admins</span> บน PocketBase เพื่อจัดการบทความ รูปภาพ WebP และประวัติการแก้ไข
               </p>
 
+              {typeof window !== 'undefined' &&
+                window.location.hostname.endsWith('.run.app') &&
+                !(import.meta.env.VITE_POCKETBASE_URL as string | undefined)?.trim() && (
+                  <div className="p-3.5 rounded-[14px] bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                    <strong>โหมดพรีวิว Google AI Studio:</strong> ฐานข้อมูล PocketBase จริงอยู่บนเซิร์ฟเวอร์ Hostinger (<span className="font-mono">blog.prizefordice.com</span>) จึงไม่สามารถล็อกอินเชื่อมฐานข้อมูลจริงจากหน้าพรีวิวนี้ได้โดยตรง หากต้องการจัดการบทความจริงกรุณาเข้าที่{' '}
+                    <a
+                      href="https://blog.prizefordice.com/admin"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline font-semibold"
+                    >
+                      blog.prizefordice.com/admin
+                    </a>
+                  </div>
+                )}
+
               {authError && (
                 <div className="p-3.5 rounded-[14px] bg-red-50 border border-red-200 text-xs text-red-700">
                   {authError}

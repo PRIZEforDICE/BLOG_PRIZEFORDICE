@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Loader2, ShieldAlert, X } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, ChevronLeft, ChevronRight, Loader2, Lock, ShieldAlert, X } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   authRecordToBlogAdmin,
@@ -859,6 +859,17 @@ export default function App() {
     window.history.pushState({ admin: true }, '', '/admin');
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
+
+  useEffect(() => {
+    const handleAdminShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        navigateToAdmin();
+      }
+    };
+    window.addEventListener('keydown', handleAdminShortcut);
+    return () => window.removeEventListener('keydown', handleAdminShortcut);
+  }, [navigateToAdmin]);
 
   const {
     armedId,
@@ -2300,6 +2311,17 @@ export default function App() {
               onSave={(val) => saveInlineSetting({ footerCopyright: val })}
               className="text-xs text-neutral-500"
             />
+            <span className="hidden sm:inline text-neutral-300" aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={navigateToAdmin}
+              aria-label="Admin Studio"
+              title="เข้าสู่เมนูแอดมิน (/admin)"
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-neutral-400 hover:text-[#111111] transition-colors cursor-pointer"
+            >
+              <Lock className="w-3 h-3" aria-hidden="true" />
+              <span>Admin</span>
+            </button>
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-6">
