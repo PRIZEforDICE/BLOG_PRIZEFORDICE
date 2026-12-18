@@ -1,0 +1,6 @@
+{
+  "name": "CANDYCLOVER",
+  "description": "PRIZE FOR DICE ✷ คลังบทความ เนื้อเพลง เรื่องราว และความทรงจำของวง DICE (SONRAY MUSIC) โดยแฟนคลับ PRIZE",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
