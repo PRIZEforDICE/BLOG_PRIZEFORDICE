@@ -137,7 +137,7 @@ export function authRecordToBlogAdmin(record: AuthRecord | null): BlogAdminUser 
     return null;
   }
 
-  const rawRole = record.role;
+  const rawRole = typeof record.role === 'string' ? record.role.trim().toLowerCase() : '';
   const role: 'admin' | 'editor' | null =
     rawRole === 'editor' ? 'editor' : rawRole === 'admin' ? 'admin' : null;
   const isActive = record.isActive !== false;
@@ -161,6 +161,33 @@ export function authRecordToBlogAdmin(record: AuthRecord | null): BlogAdminUser 
     isActive,
     verified: Boolean(record.verified),
   };
+}
+
+let lastSessionVerifiedAt = 0;
+let lastVerifiedToken = '';
+
+function markSessionVerified(): void {
+  lastSessionVerifiedAt = Date.now();
+  lastVerifiedToken = pb.authStore.token || '';
+}
+
+function clearSessionVerified(): void {
+  lastSessionVerifiedAt = 0;
+  lastVerifiedToken = '';
+}
+
+function explainInvalidAdminRecord(record: AuthRecord | null): string {
+  if (!record || record.collectionName !== BLOG_ADMINS_COLLECTION) {
+    return 'ขออภัย คุณไม่มีสิทธิ์ในฐานะแอดมิน';
+  }
+  if (record.isActive === false) {
+    return 'บัญชีแอดมินนี้ถูกปิดใช้งาน (isActive = false ในคอลเลกชัน blog_admins)';
+  }
+  const rawRole = typeof record.role === 'string' ? record.role.trim().toLowerCase() : '';
+  if (rawRole !== 'admin' && rawRole !== 'editor') {
+    return 'บัญชียังไม่ได้ตั้งค่า role เป็น "admin" หรือ "editor" ในคอลเลกชัน blog_admins';
+  }
+  return 'ขออภัย คุณไม่มีสิทธิ์ในฐานะแอดมิน';
 }
 
 export function getCurrentAuthRecord(): AuthRecord | null {
@@ -196,10 +223,12 @@ export async function signInBlogAdminWithPassword(
 
   const admin = authRecordToBlogAdmin(authData.record);
   if (!admin) {
+    clearSessionVerified();
     pb.authStore.clear();
-    throw new Error('ขออภัย คุณไม่มีสิทธิ์ในฐานะแอดมิน');
+    throw new Error(explainInvalidAdminRecord(authData.record));
   }
 
+  markSessionVerified();
   return admin;
 }
 
@@ -210,20 +239,33 @@ export async function signInBlogAdminWithOAuth2(): Promise<BlogAdminUser> {
 
   const admin = authRecordToBlogAdmin(authData.record);
   if (!admin) {
+    clearSessionVerified();
     pb.authStore.clear();
-    throw new Error('ขออภัย คุณไม่มีสิทธิ์ในฐานะแอดมิน');
+    throw new Error(explainInvalidAdminRecord(authData.record));
   }
 
+  markSessionVerified();
   return admin;
 }
 
 export async function refreshBlogAdminSession(): Promise<BlogAdminUser | null> {
   if (!pb.authStore.isValid || !pb.authStore.record) {
+    clearSessionVerified();
     return null;
   }
   if (pb.authStore.record.collectionName !== BLOG_ADMINS_COLLECTION) {
+    clearSessionVerified();
     pb.authStore.clear();
     return null;
+  }
+
+  const cachedAdmin = authRecordToBlogAdmin(pb.authStore.record);
+  if (
+    cachedAdmin &&
+    lastVerifiedToken === pb.authStore.token &&
+    Date.now() - lastSessionVerifiedAt < 15000
+  ) {
+    return cachedAdmin;
   }
 
   try {
@@ -233,33 +275,40 @@ export async function refreshBlogAdminSession(): Promise<BlogAdminUser | null> {
     );
     const admin = authRecordToBlogAdmin(refreshed.record);
     if (!admin) {
+      clearSessionVerified();
       pb.authStore.clear();
       return null;
     }
+    markSessionVerified();
     return admin;
   } catch (err) {
     if (err instanceof ClientResponseError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+      clearSessionVerified();
       pb.authStore.clear();
       return null;
     }
     // On transient cold start error, fall back to cached auth store check
-    return authRecordToBlogAdmin(pb.authStore.record);
+    return cachedAdmin;
   }
 }
 
 export function signOutAdmin(): void {
+  clearSessionVerified();
   pb.authStore.clear();
 }
 
 export function formatPocketBaseError(err: unknown, fallback: string): string {
   if (err instanceof ClientResponseError) {
+    if (err.status === 404) {
+      return `ไม่พบปลายทาง PocketBase (/api/collections/${BLOG_ADMINS_COLLECTION}) กรุณาตรวจสอบว่าสร้างคอลเลกชัน blog_admins ใน /_/ แล้ว หรือตั้งค่า VITE_POCKETBASE_URL ให้ตรงกับโดเมน PocketBase ของ Hostinger`;
+    }
     if (err.status === 400 || err.status === 401 || err.status === 403) {
       const dataMsg =
         err.response && typeof err.response.message === 'string'
           ? err.response.message
           : '';
       if (dataMsg.toLowerCase().includes('failed to authenticate')) {
-        return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง หรือบัญชีนี้ไม่มีสิทธิ์แอดมิน';
+        return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง หรือยังไม่มีบัญชีนี้ในคอลเลกชัน blog_admins';
       }
       if (err.status === 403) {
         return 'ขออภัย คุณไม่มีสิทธิ์ดำเนินการนี้ในฐานะแอดมิน';
@@ -267,7 +316,7 @@ export function formatPocketBaseError(err: unknown, fallback: string): string {
       if (dataMsg) return dataMsg;
     }
     if (isColdStartRetryableError(err)) {
-      return 'ระบบฐานข้อมูลกำลังเริ่มต้นทำงาน กรุณารอสักครู่แล้วลองใหม่อีกครั้ง';
+      return 'ไม่สามารถเชื่อมต่อฐานข้อมูล PocketBase ได้ หรือระบบกำลังเริ่มต้นทำงาน กรุณาตรวจสอบ URL ของ PocketBase แล้วลองใหม่';
     }
   }
   if (err instanceof Error && err.message) {

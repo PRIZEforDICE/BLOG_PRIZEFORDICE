@@ -230,16 +230,27 @@ export default function App() {
     });
   }, []);
 
+  const userUid = user?.uid ?? null;
+
   useEffect(() => {
     const unsubscribe = subscribePocketBaseAuth((record) => {
       if (!record) {
-        setUser(null);
+        setUser((prev) => (prev === null ? prev : null));
         setAuthReady(true);
         return;
       }
       const admin = authRecordToBlogAdmin(record);
       if (admin) {
-        setUser(admin);
+        setUser((prev) =>
+          prev &&
+          prev.uid === admin.uid &&
+          prev.email === admin.email &&
+          prev.role === admin.role &&
+          prev.isActive === admin.isActive &&
+          prev.displayName === admin.displayName
+            ? prev
+            : admin
+        );
         setAuthReady(true);
       } else {
         setUser(null);
@@ -279,7 +290,7 @@ export default function App() {
     let active = true;
     async function checkAdminRole() {
       if (!authReady) return;
-      if (!user) {
+      if (!userUid) {
         setIsAdmin(false);
         setEditMode(false);
         setAdminArticles([]);
@@ -328,7 +339,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authReady, user]);
+  }, [authReady, userUid]);
 
   const refreshCmsData = useCallback(async () => {
     try {

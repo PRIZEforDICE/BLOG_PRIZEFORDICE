@@ -221,11 +221,13 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     }
   }, []);
 
+  const userUid = user?.uid ?? null;
+
   useEffect(() => {
     let active = true;
     async function verifyAndLoad() {
       if (!authReady) return;
-      if (!user) {
+      if (!userUid) {
         setIsAdmin(false);
         setPocketBaseArticles([]);
         setAdminProfiles([]);
@@ -275,7 +277,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     return () => {
       active = false;
     };
-  }, [authReady, user]);
+  }, [authReady, userUid]);
 
   const effectiveCategories = useMemo(
     () => getEffectiveCategories(settingsDraft.categories),

@@ -1,10 +1,11 @@
+DirectoryIndex index.html
+
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
 
   # Do NOT intercept Hostinger Managed PocketBase reserved paths (/api/ and /_/)
-  RewriteCond %{REQUEST_URI} ^/(api|_)(/|$) [NC]
-  RewriteRule ^ - [L]
+  RewriteRule ^(api|_)(/|$) - [L]
 
   RewriteRule ^index\.html$ - [L]
   RewriteCond %{REQUEST_FILENAME} !-f
