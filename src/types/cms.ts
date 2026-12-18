@@ -157,7 +157,7 @@ export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   bannerLineTwoPrefix: 'สวัสดีครับพวกเรา',
   bannerLineTwoAccent: 'DICE',
   defaultPhotoCredit: 'Cr. DICE / PRIZE FOR DICE',
-  footerCopyright: '© 2024-2026 PRIZE FOR DICE. All rights reserved.',
+  footerCopyright: '© 2026 blog.prizefordice.com. All rights reserved.',
   categories: DEFAULT_CATEGORIES,
 };
 

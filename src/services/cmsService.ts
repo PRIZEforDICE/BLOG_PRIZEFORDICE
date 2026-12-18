@@ -432,7 +432,10 @@ export async function fetchSiteSettings(): Promise<SiteSettings> {
     if (merged.defaultPhotoCredit === 'Cr. Unkown') {
       merged.defaultPhotoCredit = DEFAULT_SITE_SETTINGS.defaultPhotoCredit;
     }
-    if (merged.footerCopyright === '© 2013-2026 PRIZE FOR DICE. All rights reserved.') {
+    if (
+      merged.footerCopyright === '© 2013-2026 PRIZE FOR DICE. All rights reserved.' ||
+      merged.footerCopyright === '© 2024-2026 PRIZE FOR DICE. All rights reserved.'
+    ) {
       merged.footerCopyright = DEFAULT_SITE_SETTINGS.footerCopyright;
     }
     if (merged.manifestoQuote === '“เพราะเราไม่มีช้อยส์ไม่สำเร็จ เราต้องสำเร็จให้ได้สักทาง”') {
