@@ -297,21 +297,55 @@ export function signOutAdmin(): void {
   pb.authStore.clear();
 }
 
-export function formatPocketBaseError(err: unknown, fallback: string): string {
+function extractPocketBaseFieldErrors(response: unknown): string {
+  if (!response || typeof response !== 'object') return '';
+  const data = (response as { data?: unknown }).data;
+  if (!data || typeof data !== 'object') return '';
+
+  const entries = Object.entries(data as Record<string, unknown>);
+  const parts: string[] = [];
+  for (const [field, detail] of entries) {
+    if (!detail || typeof detail !== 'object') continue;
+    const msg = (detail as { message?: unknown }).message;
+    const code = (detail as { code?: unknown }).code;
+    if (typeof msg === 'string' && msg.trim()) {
+      parts.push(`${field}: ${msg.trim()}`);
+    } else if (typeof code === 'string' && code.trim()) {
+      parts.push(`${field}: ${code.trim()}`);
+    }
+  }
+  return parts.join(' | ');
+}
+
+export function formatPocketBaseError(
+  err: unknown,
+  fallback: string,
+  collectionName = BLOG_ADMINS_COLLECTION
+): string {
   if (err instanceof ClientResponseError) {
     if (err.status === 404) {
-      return `ไม่พบปลายทาง PocketBase (/api/collections/${BLOG_ADMINS_COLLECTION}) กรุณาตรวจสอบว่าสร้างคอลเลกชัน blog_admins ใน /_/ แล้ว หรือตั้งค่า VITE_POCKETBASE_URL ให้ตรงกับโดเมน PocketBase ของ Hostinger`;
+      return `ไม่พบคอลเลกชัน PocketBase (/api/collections/${collectionName}) กรุณาตรวจสอบว่าสร้างคอลเลกชัน "${collectionName}" ในหน้า /_/ แล้ว หรือตั้งค่า VITE_POCKETBASE_URL ให้ตรงกับโดเมน PocketBase ของ Hostinger`;
     }
-    if (err.status === 400 || err.status === 401 || err.status === 403) {
+    if (err.status === 413) {
+      return 'ไฟล์มีขนาดใหญ่เกินขีดจำกัดของเซิร์ฟเวอร์ (413) กรุณาลดขนาดไฟล์รูปแล้วลองใหม่อีกครั้ง';
+    }
+    if (err.status === 401) {
+      return 'เซสชันแอดมินหมดอายุหรือไม่ได้ยืนยันตัวตน กรุณาออกจากระบบแล้วเข้าสู่ระบบแอดมินใหม่อีกครั้ง';
+    }
+    if (err.status === 400 || err.status === 403) {
       const dataMsg =
         err.response && typeof err.response.message === 'string'
           ? err.response.message
           : '';
+      const fieldDetails = extractPocketBaseFieldErrors(err.response);
       if (dataMsg.toLowerCase().includes('failed to authenticate')) {
         return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง หรือยังไม่มีบัญชีนี้ในคอลเลกชัน blog_admins';
       }
       if (err.status === 403) {
-        return 'ขออภัย คุณไม่มีสิทธิ์ดำเนินการนี้ในฐานะแอดมิน';
+        return `ไม่มีสิทธิ์ดำเนินการในคอลเลกชัน "${collectionName}" (403) กรุณาตรวจสอบ API Rules ของคอลเลกชัน "${collectionName}" ใน PocketBase (/_/)`;
+      }
+      if (fieldDetails) {
+        return `${dataMsg || fallback} (${fieldDetails})`;
       }
       if (dataMsg) return dataMsg;
     }

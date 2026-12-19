@@ -28,11 +28,12 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/avif',
 ]);
 
-const ALLOWED_IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|gif|avif)$/i;
+const ALLOWED_IMAGE_EXT_REGEX = /\.(jpe?g|jfif|png|webp|gif|avif)$/i;
 const VIDEO_FILE_REGEX =
   /^video\/|\.(mp4|mov|m4v|webm|avi|mkv|wmv|flv|3gp|ogv|mpeg|mpg)$/i;
 
 const MAX_RAW_FILE_BYTES = 15 * 1024 * 1024; // 15 MB input limit
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB PocketBase file field limit
 const TARGET_MAX_BYTES = 250 * 1024; // 250 KB target ceiling (100-250 KB sweet spot)
 const MAX_DIMENSION_PX = 1600;
 
@@ -86,10 +87,10 @@ export function validateImageFileOnly(file: File): void {
     );
   }
 
-  const mimeOk = mime ? ALLOWED_IMAGE_MIME_TYPES.has(mime) : true;
+  const mimeOk = ALLOWED_IMAGE_MIME_TYPES.has(mime);
   const extOk = ALLOWED_IMAGE_EXT_REGEX.test(name);
 
-  if (!mimeOk || !extOk) {
+  if (!mimeOk && !extOk) {
     throw new Error(
       'รองรับเฉพาะไฟล์รูปภาพ .jpg, .jpeg, .png, .webp, .gif และ .avif เท่านั้น (ไม่รองรับคลิปวิดีโอหรือไฟล์ประเภทอื่น)'
     );
@@ -114,16 +115,22 @@ function sanitizeBaseFilename(rawName: string): string {
   return slug || 'dice-photo';
 }
 
+function getExtensionFromMime(mime: string, fallback = 'jpg'): string {
+  const clean = mime.toLowerCase();
+  if (clean === 'image/webp') return 'webp';
+  if (clean === 'image/png') return 'png';
+  if (clean === 'image/gif') return 'gif';
+  if (clean === 'image/avif') return 'avif';
+  if (clean === 'image/jpeg' || clean === 'image/jpg') return 'jpg';
+  return fallback;
+}
+
 function getFileExtension(file: File): string {
   const match = file.name.toLowerCase().match(/\.([a-z0-9]+)$/);
-  if (match && ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'].includes(match[1])) {
-    return match[1] === 'jpeg' ? 'jpg' : match[1];
+  if (match && ['jpg', 'jpeg', 'jfif', 'png', 'webp', 'gif', 'avif'].includes(match[1])) {
+    return match[1] === 'jpeg' || match[1] === 'jfif' ? 'jpg' : match[1];
   }
-  if (file.type === 'image/png') return 'png';
-  if (file.type === 'image/webp') return 'webp';
-  if (file.type === 'image/gif') return 'gif';
-  if (file.type === 'image/avif') return 'avif';
-  return 'jpg';
+  return getExtensionFromMime(file.type || '', 'jpg');
 }
 
 async function renderCanvasBlob(
@@ -138,18 +145,87 @@ async function renderCanvasBlob(
   canvas.height = targetH;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
+  if (mime === 'image/jpeg') {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+  }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, targetW, targetH);
   return new Promise<Blob | null>((resolve) => {
-    canvas.toBlob((res) => resolve(res), mime, quality);
+    try {
+      canvas.toBlob((res) => resolve(res), mime, quality);
+    } catch {
+      resolve(null);
+    }
   });
 }
 
+async function compressImageToFormat(
+  img: HTMLImageElement,
+  natW: number,
+  natH: number,
+  desiredMime: 'image/webp' | 'image/jpeg'
+): Promise<{ blob: Blob; ext: string; contentType: string; width: number; height: number } | null> {
+  const baseScale =
+    natW > MAX_DIMENSION_PX || natH > MAX_DIMENSION_PX
+      ? Math.min(MAX_DIMENSION_PX / natW, MAX_DIMENSION_PX / natH)
+      : 1;
+  let targetW = Math.max(1, Math.round(natW * baseScale));
+  let targetH = Math.max(1, Math.round(natH * baseScale));
+
+  const qualities = [0.84, 0.74, 0.64, 0.52];
+  let bestBlob: Blob | null = null;
+  let finalW = targetW;
+  let finalH = targetH;
+
+  for (const quality of qualities) {
+    const candidate = await renderCanvasBlob(img, targetW, targetH, desiredMime, quality);
+    if (!candidate || candidate.size === 0) continue;
+    // Older Safari silently returns image/png when encoding image/webp is unsupported
+    if (desiredMime === 'image/webp' && candidate.type !== 'image/webp') {
+      return null;
+    }
+    bestBlob = candidate;
+    finalW = targetW;
+    finalH = targetH;
+    if (candidate.size <= TARGET_MAX_BYTES) {
+      break;
+    }
+  }
+
+  // Extra downscale pass if high-detail image still exceeds 250 KB
+  if (bestBlob && bestBlob.size > TARGET_MAX_BYTES && Math.max(targetW, targetH) > 1200) {
+    const compactScale = 1200 / Math.max(targetW, targetH);
+    targetW = Math.max(1, Math.round(targetW * compactScale));
+    targetH = Math.max(1, Math.round(targetH * compactScale));
+    const compactCandidate = await renderCanvasBlob(img, targetW, targetH, desiredMime, 0.72);
+    if (compactCandidate && compactCandidate.size > 0 && compactCandidate.size < bestBlob.size) {
+      bestBlob = compactCandidate;
+      finalW = targetW;
+      finalH = targetH;
+    }
+  }
+
+  if (!bestBlob) return null;
+  const contentType = bestBlob.type || desiredMime;
+  return {
+    blob: bestBlob,
+    ext: getExtensionFromMime(contentType, desiredMime === 'image/webp' ? 'webp' : 'jpg'),
+    contentType,
+    width: finalW,
+    height: finalH,
+  };
+}
+
 /**
- * Compress & convert images to WebP targeting 100-250 KB to optimize Hostinger shared disk & inodes.
+ * Compress & convert images to WebP (with JPEG fallback for Safari or strict server rules)
+ * targeting 100-250 KB to optimize Hostinger shared disk & inodes.
  */
-async function prepareOptimizedWebpImage(file: File): Promise<{
+async function prepareOptimizedImage(
+  file: File,
+  preferredMime: 'image/webp' | 'image/jpeg' = 'image/webp'
+): Promise<{
   blob: Blob;
   ext: string;
   contentType: string;
@@ -160,10 +236,14 @@ async function prepareOptimizedWebpImage(file: File): Promise<{
 
   const originalExt = getFileExtension(file);
   const originalMime =
-    file.type || `image/${originalExt === 'jpg' ? 'jpeg' : originalExt}`;
+    file.type && ALLOWED_IMAGE_MIME_TYPES.has(file.type.toLowerCase())
+      ? file.type.toLowerCase() === 'image/jpg'
+        ? 'image/jpeg'
+        : file.type.toLowerCase()
+      : `image/${originalExt === 'jpg' ? 'jpeg' : originalExt}`;
 
   // Preserve animated GIFs directly (capped at 4 MB)
-  if (originalExt === 'gif') {
+  if (originalExt === 'gif' && preferredMime === 'image/webp') {
     if (file.size > 4 * 1024 * 1024) {
       throw new Error('ไฟล์ GIF ต้องมีขนาดไม่เกิน 4 MB');
     }
@@ -188,8 +268,9 @@ async function prepareOptimizedWebpImage(file: File): Promise<{
     const natW = img.naturalWidth || img.width;
     const natH = img.naturalHeight || img.height;
 
-    // Keep already-compact WebP/AVIF untouched
+    // Keep already-compact WebP/AVIF untouched when WebP is preferred
     if (
+      preferredMime === 'image/webp' &&
       (originalExt === 'webp' || originalExt === 'avif') &&
       file.size <= TARGET_MAX_BYTES &&
       natW <= MAX_DIMENSION_PX &&
@@ -204,49 +285,17 @@ async function prepareOptimizedWebpImage(file: File): Promise<{
       };
     }
 
-    const baseScale =
-      natW > MAX_DIMENSION_PX || natH > MAX_DIMENSION_PX
-        ? Math.min(MAX_DIMENSION_PX / natW, MAX_DIMENSION_PX / natH)
-        : 1;
-    let targetW = Math.max(1, Math.round(natW * baseScale));
-    let targetH = Math.max(1, Math.round(natH * baseScale));
+    const compressed =
+      (await compressImageToFormat(img, natW, natH, preferredMime)) ||
+      (preferredMime === 'image/webp'
+        ? await compressImageToFormat(img, natW, natH, 'image/jpeg')
+        : null);
 
-    const qualities = [0.84, 0.74, 0.64, 0.52];
-    let bestBlob: Blob | null = null;
-    let finalW = targetW;
-    let finalH = targetH;
-
-    for (const quality of qualities) {
-      const candidate = await renderCanvasBlob(img, targetW, targetH, 'image/webp', quality);
-      if (!candidate || candidate.size === 0) continue;
-      bestBlob = candidate;
-      finalW = targetW;
-      finalH = targetH;
-      if (candidate.size <= TARGET_MAX_BYTES) {
-        break;
-      }
+    if (compressed && compressed.blob.size <= MAX_UPLOAD_BYTES) {
+      return compressed;
     }
 
-    // Extra downscale pass if high-detail image still exceeds 250 KB
-    if (bestBlob && bestBlob.size > TARGET_MAX_BYTES && Math.max(targetW, targetH) > 1200) {
-      const compactScale = 1200 / Math.max(targetW, targetH);
-      targetW = Math.max(1, Math.round(targetW * compactScale));
-      targetH = Math.max(1, Math.round(targetH * compactScale));
-      const compactCandidate = await renderCanvasBlob(
-        img,
-        targetW,
-        targetH,
-        'image/webp',
-        0.72
-      );
-      if (compactCandidate && compactCandidate.size < bestBlob.size) {
-        bestBlob = compactCandidate;
-        finalW = targetW;
-        finalH = targetH;
-      }
-    }
-
-    if (!bestBlob) {
+    if (file.size <= MAX_UPLOAD_BYTES) {
       return {
         blob: file,
         ext: originalExt,
@@ -256,14 +305,7 @@ async function prepareOptimizedWebpImage(file: File): Promise<{
       };
     }
 
-    const outExt = bestBlob.type === 'image/webp' ? 'webp' : originalExt;
-    return {
-      blob: bestBlob,
-      ext: outExt,
-      contentType: bestBlob.type || 'image/webp',
-      width: finalW,
-      height: finalH,
-    };
+    throw new Error('ไม่สามารถบีบอัดรูปภาพให้มีขนาดไม่เกิน 5 MB ได้ กรุณาลดขนาดรูปก่อนอัปโหลด');
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -279,23 +321,7 @@ async function computeBlobSha256(blob: Blob): Promise<string> {
   return `len-${blob.size}`;
 }
 
-export async function uploadImageToPocketBase(
-  file: File,
-  onProgress?: (percent: number) => void
-): Promise<MediaUploadResult> {
-  const admin = getCurrentBlogAdmin();
-  if (!admin) {
-    throw new Error('กรุณาเข้าสู่ระบบแอดมินก่อนอัปโหลดรูปภาพ');
-  }
-
-  onProgress?.(12);
-  const { blob, ext, contentType, width, height } = await prepareOptimizedWebpImage(file);
-  onProgress?.(38);
-
-  const sha256 = await computeBlobSha256(blob);
-  onProgress?.(55);
-
-  // Deduplication check: reuse existing PocketBase media record with identical hash
+async function findExistingAssetBySha(sha256: string): Promise<MediaAssetItem | null> {
   try {
     const existing = await withColdStartRetry(async () => {
       try {
@@ -309,38 +335,126 @@ export async function uploadImageToPocketBase(
         throw err;
       }
     });
-
-    if (existing) {
-      const asset = mapRecordToMediaAsset(existing as Record<string, unknown>);
-      onProgress?.(100);
-      return { url: asset.url, asset, reused: true };
-    }
+    return existing ? mapRecordToMediaAsset(existing as Record<string, unknown>) : null;
   } catch {
-    // Proceed with upload if dedupe lookup fails softly
+    return null;
   }
+}
 
+function isFileValidationError(err: unknown): boolean {
+  if (!(err instanceof ClientResponseError) || err.status !== 400) return false;
+  const data = (err.response as { data?: Record<string, { code?: string; message?: string }> })?.data;
+  if (!data || typeof data !== 'object') return false;
+  return Boolean(data.file);
+}
+
+function isDuplicateShaError(err: unknown): boolean {
+  if (!(err instanceof ClientResponseError) || err.status !== 400) return false;
+  const data = (err.response as { data?: Record<string, { code?: string; message?: string }> })?.data;
+  const shaErr = data?.sha256;
+  if (!shaErr) return false;
+  return (
+    shaErr.code === 'validation_not_unique' ||
+    String(shaErr.message || '').toLowerCase().includes('unique')
+  );
+}
+
+async function sendMediaAssetToPocketBase(
+  file: File,
+  prepared: { blob: Blob; ext: string; contentType: string; width: number; height: number },
+  sha256: string,
+  adminId: string
+): Promise<MediaAssetItem> {
   const cleanSlug = sanitizeBaseFilename(file.name);
-  const finalFileName = `${cleanSlug}-${Date.now().toString(36)}.${ext}`;
-  const uploadFile = new File([blob], finalFileName, { type: contentType });
+  const finalFileName = `${cleanSlug}-${Date.now().toString(36)}.${prepared.ext}`;
+  const uploadFile = new File([prepared.blob], finalFileName, { type: prepared.contentType });
 
   const formData = new FormData();
   formData.append('file', uploadFile);
   formData.append('sha256', sha256);
   formData.append('originalName', file.name.slice(0, 180));
-  formData.append('mimeType', contentType);
-  formData.append('sizeBytes', String(blob.size));
-  formData.append('width', String(width));
-  formData.append('height', String(height));
-  formData.append('uploadedBy', admin.id);
+  formData.append('mimeType', prepared.contentType);
+  formData.append('sizeBytes', String(prepared.blob.size));
+  formData.append('width', String(prepared.width));
+  formData.append('height', String(prepared.height));
+  formData.append('uploadedBy', adminId);
+
+  const created = await pb.collection(MEDIA_ASSETS_COLLECTION).create(formData);
+  return mapRecordToMediaAsset(created as Record<string, unknown>);
+}
+
+export async function uploadImageToPocketBase(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<MediaUploadResult> {
+  const admin = getCurrentBlogAdmin();
+  if (!admin) {
+    throw new Error('กรุณาเข้าสู่ระบบแอดมินก่อนอัปโหลดรูปภาพ');
+  }
+
+  onProgress?.(12);
+  const prepared = await prepareOptimizedImage(file, 'image/webp');
+  onProgress?.(38);
+
+  const sha256 = await computeBlobSha256(prepared.blob);
+  onProgress?.(55);
+
+  // Deduplication check: reuse existing PocketBase media record with identical hash
+  const existing = await findExistingAssetBySha(sha256);
+  if (existing) {
+    onProgress?.(100);
+    return { url: existing.url, asset: existing, reused: true };
+  }
 
   onProgress?.(78);
   try {
-    const created = await pb.collection(MEDIA_ASSETS_COLLECTION).create(formData);
-    const asset = mapRecordToMediaAsset(created as Record<string, unknown>);
+    const asset = await sendMediaAssetToPocketBase(file, prepared, sha256, admin.id);
     onProgress?.(100);
     return { url: asset.url, asset, reused: false };
   } catch (error) {
-    throw new Error(formatPocketBaseError(error, 'อัปโหลดรูปภาพไปยัง PocketBase ไม่สำเร็จ'));
+    // Handle duplicate sha256 race condition cleanly
+    if (isDuplicateShaError(error)) {
+      const reused = await findExistingAssetBySha(sha256);
+      if (reused) {
+        onProgress?.(100);
+        return { url: reused.url, asset: reused, reused: true };
+      }
+    }
+
+    // Retry once as JPEG if PocketBase rejected WebP/AVIF MIME type on the file field
+    if (
+      isFileValidationError(error) &&
+      (prepared.contentType === 'image/webp' || prepared.contentType === 'image/avif')
+    ) {
+      try {
+        const jpegPrepared = await prepareOptimizedImage(file, 'image/jpeg');
+        const jpegSha = await computeBlobSha256(jpegPrepared.blob);
+        const existingJpeg = await findExistingAssetBySha(jpegSha);
+        if (existingJpeg) {
+          onProgress?.(100);
+          return { url: existingJpeg.url, asset: existingJpeg, reused: true };
+        }
+        const asset = await sendMediaAssetToPocketBase(file, jpegPrepared, jpegSha, admin.id);
+        onProgress?.(100);
+        return { url: asset.url, asset, reused: false };
+      } catch (retryError) {
+        throw new Error(
+          formatPocketBaseError(
+            retryError,
+            'อัปโหลดรูปภาพไปยัง PocketBase ไม่สำเร็จ',
+            MEDIA_ASSETS_COLLECTION
+          )
+        );
+      }
+    }
+
+    throw new Error(
+      formatPocketBaseError(
+        error,
+        'อัปโหลดรูปภาพไปยัง PocketBase ไม่สำเร็จ',
+        MEDIA_ASSETS_COLLECTION
+      )
+    );
   }
 }
 
@@ -356,7 +470,9 @@ export async function fetchMediaAssets(maxItems = 60): Promise<MediaAssetItem[]>
     if (error instanceof ClientResponseError && error.status === 404) {
       return [];
     }
-    throw new Error(formatPocketBaseError(error, 'โหลดคลังสื่อไม่สำเร็จ'));
+    throw new Error(
+      formatPocketBaseError(error, 'โหลดคลังสื่อไม่สำเร็จ', MEDIA_ASSETS_COLLECTION)
+    );
   }
 }
 
@@ -390,6 +506,12 @@ export async function deleteMediaAssetSafely(asset: MediaAssetItem): Promise<voi
 
     await pb.collection(MEDIA_ASSETS_COLLECTION).delete(asset.id);
   } catch (error) {
-    throw new Error(formatPocketBaseError(error, 'ไม่สามารถลบรูปภาพออกจากคลังได้'));
+    throw new Error(
+      formatPocketBaseError(
+        error,
+        'ไม่สามารถลบรูปภาพออกจากคลังได้',
+        MEDIA_ASSETS_COLLECTION
+      )
+    );
   }
 }
