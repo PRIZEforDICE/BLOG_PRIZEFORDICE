@@ -305,6 +305,10 @@ function extractPocketBaseFieldErrors(response: unknown): string {
   const entries = Object.entries(data as Record<string, unknown>);
   const parts: string[] = [];
   for (const [field, detail] of entries) {
+    if (typeof detail === 'string' && detail.trim()) {
+      parts.push(`${field}: ${detail.trim()}`);
+      continue;
+    }
     if (!detail || typeof detail !== 'object') continue;
     const msg = (detail as { message?: unknown }).message;
     const code = (detail as { code?: unknown }).code;
@@ -312,6 +316,12 @@ function extractPocketBaseFieldErrors(response: unknown): string {
       parts.push(`${field}: ${msg.trim()}`);
     } else if (typeof code === 'string' && code.trim()) {
       parts.push(`${field}: ${code.trim()}`);
+    } else {
+      try {
+        parts.push(`${field}: ${JSON.stringify(detail)}`);
+      } catch {
+        // Ignore unserializable detail
+      }
     }
   }
   return parts.join(' | ');
@@ -346,6 +356,9 @@ export function formatPocketBaseError(
       }
       if (fieldDetails) {
         return `${dataMsg || fallback} (${fieldDetails})`;
+      }
+      if (dataMsg.toLowerCase().includes('failed to create record')) {
+        return `สร้างรายการใน "${collectionName}" ไม่สำเร็จ (400: ${dataMsg}) — กรุณาตรวจสอบใน PocketBase (/_/) ว่า: 1) API Rules → Create ของ "${collectionName}" เปิดให้บัญชีแอดมินแล้ว 2) บัญชีใน "blog_admins" มีฟิลด์ isActive = true และ 3) ไฟล์ตรงตามข้อจำกัดของฟิลด์ file`;
       }
       if (dataMsg) return dataMsg;
     }

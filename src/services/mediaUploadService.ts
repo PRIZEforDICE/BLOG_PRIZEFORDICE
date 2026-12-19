@@ -438,6 +438,12 @@ export async function uploadImageToPocketBase(
         onProgress?.(100);
         return { url: asset.url, asset, reused: false };
       } catch (retryError) {
+        console.error(
+          'PocketBase media_assets upload retry error:',
+          retryError instanceof ClientResponseError
+            ? { status: retryError.status, response: retryError.response, url: retryError.url }
+            : retryError
+        );
         throw new Error(
           formatPocketBaseError(
             retryError,
@@ -448,6 +454,12 @@ export async function uploadImageToPocketBase(
       }
     }
 
+    console.error(
+      'PocketBase media_assets upload error:',
+      error instanceof ClientResponseError
+        ? { status: error.status, response: error.response, url: error.url }
+        : error
+    );
     throw new Error(
       formatPocketBaseError(
         error,
