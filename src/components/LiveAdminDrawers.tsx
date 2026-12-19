@@ -113,11 +113,15 @@ export const QuickArticleDrawer: React.FC<QuickArticleDrawerProps> = ({
   };
 
   const handleDelete = async () => {
-    if (!article?.isFromPocketBase) return;
+    if (!article || isNew || !user) return;
     setDeleting(true);
     setErrorMsg(null);
     try {
-      await deleteArticleFromPocketBase(article.id);
+      await deleteArticleFromPocketBase(article.id, {
+        uid: user.uid,
+        fallbackSnapshot: article,
+        markAsDeletedDefault: true,
+      });
       await onDeleted();
       onDraftChange?.(null);
       onClose();
@@ -179,7 +183,7 @@ export const QuickArticleDrawer: React.FC<QuickArticleDrawerProps> = ({
               lockBodyScroll={!peeking}
               onSave={handleSave}
               onCancel={handleClose}
-              onDelete={article.isFromPocketBase ? handleDelete : undefined}
+              onDelete={!isNew ? handleDelete : undefined}
               onDraftChange={(liveDraft) => onDraftChange?.(liveDraft)}
               onPeekMainSite={() => setPeeking(true)}
               onOpenFullArticleView={(entry) => {

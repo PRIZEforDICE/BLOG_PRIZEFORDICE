@@ -171,6 +171,16 @@ export interface CmsArticle extends EditorialEntry {
   isFromPocketBase?: boolean;
 }
 
+export interface ContentVisibility {
+  hiddenIds: string[];
+  deletedIds: string[];
+}
+
+export const EMPTY_CONTENT_VISIBILITY: ContentVisibility = {
+  hiddenIds: [],
+  deletedIds: [],
+};
+
 export interface AdminProfile {
   uid: string;
   email: string;

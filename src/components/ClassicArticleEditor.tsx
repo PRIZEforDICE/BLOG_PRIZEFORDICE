@@ -283,6 +283,7 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
     [categories]
   );
   const [draft, setDraft] = useState<CmsArticle>(article);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [mode, setMode] = useState<EditorTabMode>('visual');
   const [showLivePreview, setShowLivePreview] = useState(false);
   const [textBuffer, setTextBuffer] = useState<string>(() =>
@@ -1606,7 +1607,7 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
                   className="w-full px-3 py-1.5 rounded-lg border border-neutral-200 bg-[#FAF8FF]/70 focus:bg-white text-xs focus:outline-none focus:border-[#7C3AED]"
                 >
                   <option value="published">เผยแพร่ทันที (Published)</option>
-                  <option value="draft">ฉบับร่าง (Draft)</option>
+                  <option value="draft">ซ่อน / ฉบับร่าง (Hidden / Draft)</option>
                 </select>
               </div>
 
@@ -1660,15 +1661,39 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
 
             <div className="px-4 py-3 bg-[#FAF8FF] border-t border-neutral-200 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
-                {draft.isFromPocketBase && onDelete && (
-                  <button
-                    type="button"
-                    disabled={deleting}
-                    onClick={onDelete}
-                    className="text-[11px] font-medium text-red-600 hover:underline cursor-pointer disabled:opacity-50"
-                  >
-                    {deleting ? 'กำลังลบ...' : 'ลบบทความ'}
-                  </button>
+                {!isNew && onDelete && (
+                  confirmingDelete ? (
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={async () => {
+                          await onDelete();
+                          setConfirmingDelete(false);
+                        }}
+                        className="px-2 py-1 rounded bg-red-600 text-white text-[11px] font-semibold hover:bg-red-700 cursor-pointer disabled:opacity-50"
+                      >
+                        {deleting ? 'กำลังลบ...' : 'ยืนยันลบ'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={() => setConfirmingDelete(false)}
+                        className="text-[11px] font-medium text-neutral-500 hover:text-neutral-800 cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={deleting}
+                      onClick={() => setConfirmingDelete(true)}
+                      className="text-[11px] font-medium text-red-600 hover:underline cursor-pointer disabled:opacity-50"
+                    >
+                      ลบบทความ
+                    </button>
+                  )
                 )}
                 <button
                   type="button"

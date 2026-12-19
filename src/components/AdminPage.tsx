@@ -41,6 +41,7 @@ import {
   fetchActivityLogs,
   fetchAdminProfiles,
   fetchAllArticlesForAdmin,
+  fetchContentVisibility,
   restoreFromActivityLog,
   revokeAdminRole,
   saveArticleToPocketBase,
@@ -58,8 +59,10 @@ import {
   AdminProfile,
   CategoryPlacement,
   CmsArticle,
+  ContentVisibility,
   createBlankCmsArticle,
   DEFAULT_SITE_SETTINGS,
+  EMPTY_CONTENT_VISIBILITY,
   getArticleShareUrl,
   getCategoryDisplayLabel,
   getEffectiveCategories,
@@ -140,6 +143,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [pocketBaseArticles, setPocketBaseArticles] = useState<CmsArticle[]>([]);
+  const [contentVisibility, setContentVisibility] = useState<ContentVisibility>(
+    EMPTY_CONTENT_VISIBILITY
+  );
   const [loadingArticles, setLoadingArticles] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -150,6 +156,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [isNewArticle, setIsNewArticle] = useState(false);
   const [savingArticle, setSavingArticle] = useState(false);
   const [deletingArticle, setDeletingArticle] = useState(false);
+  const [pendingDeleteArticle, setPendingDeleteArticle] = useState<CmsArticle | null>(null);
   const [articleError, setArticleError] = useState<string | null>(null);
 
   const [settingsDraft, setSettingsDraft] = useState<SiteSettings>(siteSettings);
@@ -252,14 +259,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({
           setLoadingArticles(true);
           setLoadingAdmins(true);
           setLoadingLogs(true);
-          const [loaded, admins, logs, media] = await Promise.all([
+          const [loaded, visibility, admins, logs, media] = await Promise.all([
             fetchAllArticlesForAdmin(),
+            fetchContentVisibility(),
             fetchAdminProfiles(),
             fetchActivityLogs(80).catch(() => [] as ActivityLogEntry[]),
             fetchMediaAssets(100).catch(() => [] as MediaAssetItem[]),
           ]);
           if (!active) return;
           setPocketBaseArticles(loaded);
+          setContentVisibility(visibility);
           setAdminProfiles(admins);
           setActivityLogs(logs);
           setMediaAssets(media);
@@ -400,24 +409,28 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     };
   }, [adminMobileMenuOpen]);
 
-  // Combine PocketBase articles + bundled defaults (PocketBase overrides defaults by slug/id)
+  // Combine PocketBase articles + bundled defaults (respecting hidden/deleted IDs)
   const mergedAdminArticles = useMemo<CmsArticle[]>(() => {
+    const deletedSet = new Set(contentVisibility.deletedIds);
+    const hiddenSet = new Set(contentVisibility.hiddenIds);
     const byId = new Map<string, CmsArticle>();
     for (const def of defaultEntries) {
+      if (deletedSet.has(def.id)) continue;
       byId.set(def.id, {
         ...def,
-        status: 'published',
+        status: hiddenSet.has(def.id) ? 'draft' : 'published',
         isFromPocketBase: false,
       });
     }
     for (const pbDoc of pocketBaseArticles) {
+      if (deletedSet.has(pbDoc.id)) continue;
       byId.set(pbDoc.id, {
         ...pbDoc,
         isFromPocketBase: true,
       });
     }
     return Array.from(byId.values());
-  }, [defaultEntries, pocketBaseArticles]);
+  }, [defaultEntries, pocketBaseArticles, contentVisibility]);
 
   // Section groupings matching App.tsx so Admin Live Canvas mirrors the real website 1:1
   const liveSections = useMemo(() => {
@@ -595,10 +608,25 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         const filtered = prev.filter((item) => item.id !== saved.id);
         return [saved, ...filtered];
       });
+      setContentVisibility((prev) => {
+        const nextHidden = new Set(prev.hiddenIds);
+        const nextDeleted = new Set(prev.deletedIds);
+        nextDeleted.delete(saved.id);
+        if (saved.status === 'draft') nextHidden.add(saved.id);
+        else nextHidden.delete(saved.id);
+        return {
+          hiddenIds: Array.from(nextHidden),
+          deletedIds: Array.from(nextDeleted),
+        };
+      });
       await Promise.all([onArticlesUpdated(), refreshLogs()]);
       setEditingArticle(null);
       setIsNewArticle(false);
-      showToast('บันทึกบทความและอัปเดตประวัติแล้ว');
+      showToast(
+        saved.status === 'draft'
+          ? 'บันทึกและซ่อนบทความไว้เป็นฉบับร่างแล้ว'
+          : 'บันทึกและเผยแพร่บทความเรียบร้อยแล้ว'
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'บันทึกบทความไม่สำเร็จ';
       setArticleError(msg);
@@ -618,38 +646,59 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         {
           customSummary:
             nextStatus === 'published'
-              ? `เผยแพร่บทความ “${item.title}”`
-              : `เปลี่ยนสถานะบทความ “${item.title}” เป็นฉบับร่าง`,
+              ? `เปิดเผยแพร่บทความ “${item.title}”`
+              : `ซ่อนบทความ “${item.title}” (เก็บเป็นฉบับร่าง)`,
         }
       );
       setPocketBaseArticles((prev) => {
         const filtered = prev.filter((a) => a.id !== saved.id);
         return [saved, ...filtered];
       });
+      setContentVisibility((prev) => {
+        const nextHidden = new Set(prev.hiddenIds);
+        const nextDeleted = new Set(prev.deletedIds);
+        nextDeleted.delete(saved.id);
+        if (nextStatus === 'draft') nextHidden.add(saved.id);
+        else nextHidden.delete(saved.id);
+        return {
+          hiddenIds: Array.from(nextHidden),
+          deletedIds: Array.from(nextDeleted),
+        };
+      });
       await Promise.all([onArticlesUpdated(), refreshLogs()]);
       showToast(
         nextStatus === 'published'
-          ? 'เผยแพร่บทความบนหน้าเว็บแล้ว'
-          : 'ย้ายบทความไปเป็นฉบับร่างแล้ว'
+          ? 'เปิดเผยแพร่บทความบนหน้าเว็บแล้ว'
+          : 'ซ่อนเนื้อหาออกจากหน้าเว็บแล้ว (เก็บเป็นฉบับร่าง)'
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'เปลี่ยนสถานะไม่สำเร็จ');
     }
   };
 
-  const handleDeleteArticle = async (item: CmsArticle) => {
-    if (!item.isFromPocketBase) {
-      showToast('บทความนี้เป็นค่าเริ่มต้น ให้เปลี่ยนสถานะเป็นฉบับร่างแทนการลบ');
-      return;
-    }
+  const handleDeleteArticle = (item: CmsArticle) => {
+    setPendingDeleteArticle(item);
+  };
+
+  const executeDeleteArticle = async (item: CmsArticle) => {
+    if (!user) return;
     setDeletingArticle(true);
     try {
-      await deleteArticleFromPocketBase(item.id);
+      await deleteArticleFromPocketBase(item.id, {
+        uid: user.uid,
+        fallbackSnapshot: item,
+        markAsDeletedDefault: true,
+      });
       setPocketBaseArticles((prev) => prev.filter((a) => a.id !== item.id));
+      setContentVisibility((prev) => ({
+        hiddenIds: prev.hiddenIds.filter((id) => id !== item.id),
+        deletedIds: Array.from(new Set([...prev.deletedIds, item.id])),
+      }));
       await Promise.all([onArticlesUpdated(), refreshLogs()]);
-      setEditingArticle(null);
+      setPendingDeleteArticle(null);
+      setEditingArticle((cur) => (cur?.id === item.id ? null : cur));
       setIsNewArticle(false);
-      showToast('ลบบทความแล้ว (กู้คืนได้จากหน้าประวัติ)');
+      showToast('ลบเนื้อหาแล้ว (กู้คืนได้จากหน้าประวัติ LOG)');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'ลบบทความไม่สำเร็จ');
     } finally {
@@ -812,8 +861,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         setSettingsDraft(result.updatedSettings);
         onSiteSettingsSaved(result.updatedSettings);
       }
-      const refreshed = await fetchAllArticlesForAdmin();
+      const [refreshed, visibility] = await Promise.all([
+        fetchAllArticlesForAdmin(),
+        fetchContentVisibility(),
+      ]);
       setPocketBaseArticles(refreshed);
+      setContentVisibility(visibility);
       await Promise.all([onArticlesUpdated(), refreshLogs()]);
       showToast(result.message);
     } catch (err) {
@@ -1171,6 +1224,56 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     </div>
   );
 
+  const renderQuickCardActions = (item: CmsArticle, compact = true) => (
+    <div className="flex items-center gap-1.5">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          handleOpenEditArticle(item);
+        }}
+        className={`inline-flex items-center gap-1 ${
+          compact ? 'px-2.5 py-1.5 text-[11px] rounded-[9px]' : 'px-3.5 py-2 text-xs rounded-[10px]'
+        } bg-white/95 backdrop-blur-md text-[#111111] hover:bg-[#7C3AED] hover:text-white font-semibold shadow-md transition-colors cursor-pointer whitespace-nowrap`}
+      >
+        <Pencil className={compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+        <span>แก้ไข</span>
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          handleToggleStatus(item);
+        }}
+        title={item.status === 'published' ? 'ซ่อนเนื้อหา (เก็บเป็นฉบับร่าง)' : 'เปิดเผยแพร่เนื้อหานี้'}
+        aria-label={item.status === 'published' ? 'ซ่อนเนื้อหา' : 'เปิดเผยแพร่'}
+        className={`${
+          compact ? 'w-7 h-7 rounded-[9px]' : 'w-9 h-9 rounded-[10px]'
+        } bg-white/95 backdrop-blur-md text-neutral-700 hover:text-[#7C3AED] inline-flex items-center justify-center shadow-md transition-colors cursor-pointer`}
+      >
+        {item.status === 'published' ? (
+          <EyeOff className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+        ) : (
+          <Eye className={compact ? 'w-3.5 h-3.5 text-amber-600' : 'w-4 h-4 text-amber-600'} />
+        )}
+      </button>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          handleDeleteArticle(item);
+        }}
+        title="ลบเนื้อหานี้"
+        aria-label="ลบเนื้อหา"
+        className={`${
+          compact ? 'w-7 h-7 rounded-[9px]' : 'w-9 h-9 rounded-[10px]'
+        } bg-white/95 backdrop-blur-md text-neutral-600 hover:text-red-600 inline-flex items-center justify-center shadow-md transition-colors cursor-pointer`}
+      >
+        <Trash2 className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+      </button>
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-white text-[#111111]">
       {/* FULL-SCREEN LIVE WEBSITE ARTICLE STUDIO */}
@@ -1192,12 +1295,81 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               setArticleError(null);
             }}
             onDelete={
-              editingArticle.isFromPocketBase
+              !isNewArticle
                 ? () => handleDeleteArticle(editingArticle)
                 : undefined
             }
             onOpenFullArticleView={onPreviewArticle}
           />
+        )}
+      </AnimatePresence>
+
+      {/* Delete Confirmation Modal */}
+      <AnimatePresence>
+        {pendingDeleteArticle && (
+          <motion.div
+            key="delete-confirm-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-[95] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => !deletingArticle && setPendingDeleteArticle(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 10 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.2 }}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-article-title"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-[22px] bg-white p-6 shadow-2xl border border-black/[0.08] space-y-5"
+            >
+              <div className="space-y-1.5">
+                <h2 id="delete-article-title" className="text-base font-bold text-[#111111]">
+                  ยืนยันการลบเนื้อหา
+                </h2>
+                <p className="text-xs sm:text-sm text-neutral-600 leading-relaxed">
+                  ต้องการลบ <span className="font-semibold text-[#111111]">“{pendingDeleteArticle.title || pendingDeleteArticle.id}”</span> ออกจากหน้าเว็บและคลังบทความใช่ไหมครับ? (สามารถกู้คืนได้จากแท็บประวัติ LOG)
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={deletingArticle}
+                  onClick={() => setPendingDeleteArticle(null)}
+                  className="px-3.5 py-2 rounded-[10px] border border-black/[0.1] text-xs font-medium text-neutral-700 hover:border-[#111111] cursor-pointer disabled:opacity-50"
+                >
+                  ยกเลิก
+                </button>
+                {pendingDeleteArticle.status === 'published' && (
+                  <button
+                    type="button"
+                    disabled={deletingArticle}
+                    onClick={async () => {
+                      const target = pendingDeleteArticle;
+                      setPendingDeleteArticle(null);
+                      await handleToggleStatus(target);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>ซ่อนไว้แทน</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={deletingArticle}
+                  onClick={() => executeDeleteArticle(pendingDeleteArticle)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{deletingArticle ? 'กำลังลบ...' : 'ยืนยันลบ'}</span>
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -1538,14 +1710,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
 
                         {/* Quick Card Controls */}
                         <div className="absolute top-5 right-5 z-20 flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditArticle(liveSections.latestLead)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-white text-[#111111] hover:bg-[#7C3AED] hover:text-white text-xs font-semibold shadow-lg transition-colors cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                            <span>แก้ไขบทความนี้</span>
-                          </button>
+                          {renderQuickCardActions(liveSections.latestLead, false)}
                           <button
                             type="button"
                             onClick={() => handleCopyArticleLink(liveSections.latestLead.id)}
@@ -1593,25 +1758,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                   className="transition-transform duration-[1800ms] ease-out group-hover:scale-[1.06]"
                                 />
                               </button>
-                              <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenEditArticle(post)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[9px] bg-white/95 backdrop-blur-md text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold shadow-md transition-colors cursor-pointer"
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                  <span>แก้ไข</span>
-                                </button>
-                                {post.isFromPocketBase && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteArticle(post)}
-                                    aria-label="ลบบทความ"
-                                    className="w-7 h-7 rounded-[9px] bg-white/95 text-neutral-600 hover:text-red-600 inline-flex items-center justify-center shadow-md cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                                )}
+                              <div className="absolute top-3 right-3 z-20">
+                                {renderQuickCardActions(post)}
                               </div>
                             </div>
 
@@ -1626,7 +1774,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             </button>
                             <div className="mt-1.5 text-[11px] text-neutral-500">
                               {getCategoryDisplayLabel(post.category, effectiveCategories)} · {post.date}
-                              {post.status === 'draft' ? ' · ฉบับร่าง' : ''}
+                              {post.status === 'draft' ? ' · ซ่อนอยู่ (ร่าง)' : ''}
                             </div>
                           </article>
                         ))}
@@ -1699,15 +1847,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           aria-hidden="true"
                           className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-transparent"
                         />
-                        <div className="absolute top-3.5 right-3.5 z-20 flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditArticle(track)}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[9px] bg-white/95 text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold cursor-pointer"
-                          >
-                            <Pencil className="w-3 h-3" />
-                            <span>แก้ไข</span>
-                          </button>
+                        <div className="absolute top-3.5 right-3.5 z-20">
+                          {renderQuickCardActions(track)}
                         </div>
                         <button
                           type="button"
@@ -1761,14 +1902,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                 className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/30 to-transparent"
                               />
                               <div className="absolute top-4 right-4 z-20">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenEditArticle(liveSections.leadStory)}
-                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-white text-[#111111] hover:bg-[#7C3AED] hover:text-white text-xs font-semibold cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                  <span>แก้ไข</span>
-                                </button>
+                                {renderQuickCardActions(liveSections.leadStory, false)}
                               </div>
                               <button
                                 type="button"
@@ -1805,13 +1939,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                 </div>
                               </button>
                               <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenEditArticle(item)}
-                                  className="px-3 py-1.5 rounded-[9px] border border-black/[0.1] hover:border-[#7C3AED] text-xs font-medium hover:text-[#7C3AED] cursor-pointer"
-                                >
-                                  แก้ไข
-                                </button>
+                                {renderQuickCardActions(item)}
                                 <div className="w-24 aspect-[4/3] rounded-[14px] overflow-hidden bg-neutral-100">
                                   <EditorialArtwork image={item.image} alt={item.title} />
                                 </div>
@@ -1865,13 +1993,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <article className="lg:col-span-3 group flex flex-col">
                         <div className="relative aspect-[4/3.8] rounded-[24px] overflow-hidden bg-neutral-100 mb-3">
                           <EditorialArtwork image={liveSections.criticTop3[0].image} alt={liveSections.criticTop3[0].title} />
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditArticle(liveSections.criticTop3[0])}
-                            className="absolute top-3 right-3 px-3 py-1.5 rounded-[9px] bg-white/95 text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold cursor-pointer"
-                          >
-                            แก้ไข
-                          </button>
+                          <div className="absolute top-3 right-3 z-20">
+                            {renderQuickCardActions(liveSections.criticTop3[0])}
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -1893,14 +2017,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           darkSurface
                         />
                         <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/15" />
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditArticle(liveSections.criticTop3[1])}
-                          className="absolute top-4 right-4 z-20 inline-flex items-center gap-1 px-3.5 py-2 rounded-[10px] bg-white text-[#111111] hover:bg-[#7C3AED] hover:text-white text-xs font-semibold cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>แก้ไขบทความ</span>
-                        </button>
+                        <div className="absolute top-4 right-4 z-20">
+                          {renderQuickCardActions(liveSections.criticTop3[1], false)}
+                        </div>
                         <button
                           type="button"
                           onClick={() => handleOpenEditArticle(liveSections.criticTop3[1])}
@@ -1920,13 +2039,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <article className="lg:col-span-3 group flex flex-col">
                         <div className="relative aspect-[4/3.8] rounded-[24px] overflow-hidden bg-neutral-100 mb-3">
                           <EditorialArtwork image={liveSections.criticTop3[2].image} alt={liveSections.criticTop3[2].title} />
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditArticle(liveSections.criticTop3[2])}
-                            className="absolute top-3 right-3 px-3 py-1.5 rounded-[9px] bg-white/95 text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold cursor-pointer"
-                          >
-                            แก้ไข
-                          </button>
+                          <div className="absolute top-3 right-3 z-20">
+                            {renderQuickCardActions(liveSections.criticTop3[2])}
+                          </div>
                         </div>
                         <button
                           type="button"
@@ -2002,14 +2117,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           <>
                             <EditorialArtwork image={item.image} alt={item.title} darkSurface />
                             <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/15" />
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditArticle(item)}
-                              className="absolute top-4 right-4 z-20 inline-flex items-center gap-1 px-3.5 py-2 rounded-[10px] bg-white text-[#111111] hover:bg-[#7C3AED] hover:text-white text-xs font-semibold cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              <span>แก้ไข</span>
-                            </button>
+                            <div className="absolute top-4 right-4 z-20">
+                              {renderQuickCardActions(item, false)}
+                            </div>
                             <button
                               type="button"
                               onClick={() => handleOpenEditArticle(item)}
@@ -2027,13 +2137,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           <>
                             <div className="relative aspect-[4/3.8] rounded-[24px] overflow-hidden bg-neutral-100 mb-3">
                               <EditorialArtwork image={item.image} alt={item.title} />
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditArticle(item)}
-                                className="absolute top-3 right-3 px-3 py-1.5 rounded-[9px] bg-white/95 text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold cursor-pointer"
-                              >
-                                แก้ไข
-                              </button>
+                              <div className="absolute top-3 right-3 z-20">
+                                {renderQuickCardActions(item)}
+                              </div>
                             </div>
                             <button
                               type="button"
@@ -2070,7 +2176,41 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         <span className="text-[#7C3AED]">{settingsDraft.bannerLineTwoAccent}</span>
                       </div>
                     </div>
-                    <div className="pt-3">
+                    <div className="pt-3 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          persistSettings(
+                            { ...settingsDraft, showManifestoQuote: !settingsDraft.showManifestoQuote },
+                            `${!settingsDraft.showManifestoQuote ? 'เปิด' : 'ซ่อน'}ข้อความโควตหน้าแรก`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] border border-black/[0.1] bg-white hover:border-[#111111] text-xs font-medium text-neutral-700 cursor-pointer"
+                      >
+                        {settingsDraft.showManifestoQuote ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 text-amber-600" />
+                        )}
+                        <span>{settingsDraft.showManifestoQuote ? 'ซ่อนโควต' : 'เปิดโควต'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          persistSettings(
+                            { ...settingsDraft, showExpandingBanner: !settingsDraft.showExpandingBanner },
+                            `${!settingsDraft.showExpandingBanner ? 'เปิด' : 'ซ่อน'}แบนเนอร์ท้ายหน้าแรก`
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] border border-black/[0.1] bg-white hover:border-[#111111] text-xs font-medium text-neutral-700 cursor-pointer"
+                      >
+                        {settingsDraft.showExpandingBanner ? (
+                          <Eye className="w-3.5 h-3.5" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 text-amber-600" />
+                        )}
+                        <span>{settingsDraft.showExpandingBanner ? 'ซ่อนแบนเนอร์' : 'เปิดแบนเนอร์'}</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setActiveTab('settings')}
@@ -2150,15 +2290,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               className="transition-transform duration-[1400ms] ease-out group-hover:scale-[1.05]"
                             />
                           </button>
+                          {post.status === 'draft' && (
+                            <div aria-hidden="true" className="absolute inset-0 bg-black/35 pointer-events-none" />
+                          )}
                           <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditArticle(post)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[9px] bg-white/95 text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold shadow-md transition-colors cursor-pointer"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>แก้ไข</span>
-                            </button>
+                            {renderQuickCardActions(post)}
                             <button
                               type="button"
                               onClick={() => handleCopyArticleLink(post.id)}
@@ -2183,7 +2319,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           {post.status === 'draft' && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-amber-700 font-medium">ฉบับร่าง</span>
+                              <span className="text-amber-700 font-medium">ซ่อนอยู่ (ร่าง)</span>
                             </>
                           )}
                         </div>
@@ -2231,17 +2367,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             </h3>
                             <div className="text-xs text-neutral-500">
                               {story.author} · {story.date}
-                              {story.status === 'draft' ? ' · ฉบับร่าง' : ''}
+                              {story.status === 'draft' ? ' · ซ่อนอยู่ (ร่าง)' : ''}
                             </div>
                           </button>
                           <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditArticle(story)}
-                              className="px-3.5 py-1.5 rounded-[9px] bg-[#111111] hover:bg-[#7C3AED] text-white text-xs font-medium cursor-pointer"
-                            >
-                              แก้ไข
-                            </button>
+                            {renderQuickCardActions(story)}
                             <div className="w-24 aspect-[4/3] rounded-[12px] overflow-hidden bg-neutral-100">
                               <EditorialArtwork image={story.image} alt={story.title} />
                             </div>
@@ -2310,19 +2440,12 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                         className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/35 to-transparent"
                       />
                       <div className="absolute top-4 right-4 z-20 flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditArticle(track)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[9px] bg-white/95 text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold cursor-pointer"
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>แก้ไข</span>
-                        </button>
+                        {renderQuickCardActions(track)}
                         <button
                           type="button"
                           onClick={() => handleCopyArticleLink(track.id)}
                           title={getArticleShareUrl(track.id)}
-                          className="w-8 h-8 rounded-[9px] bg-black/55 backdrop-blur-md text-white hover:bg-[#7C3AED] inline-flex items-center justify-center cursor-pointer"
+                          className="w-7 h-7 rounded-[9px] bg-black/55 backdrop-blur-md text-white hover:bg-[#7C3AED] inline-flex items-center justify-center cursor-pointer"
                         >
                           {copiedId === track.id ? (
                             <Check className="w-3.5 h-3.5" />
@@ -2338,7 +2461,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       >
                         <span className="text-[10.5px] font-medium uppercase tracking-[0.14em] text-white/75">
                           {getCategoryDisplayLabel(track.category, effectiveCategories)}
-                          {track.status === 'draft' ? ' · ฉบับร่าง' : ''}
+                          {track.status === 'draft' ? ' · ซ่อนอยู่ (ร่าง)' : ''}
                         </span>
                         <h2 className="text-xl font-bold text-white leading-[1.35]">
                           <SequentialUnderlineText text={track.title} />
@@ -2425,15 +2548,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               className="transition-transform duration-[1400ms] ease-out group-hover:scale-[1.05]"
                             />
                           </button>
+                          {item.status === 'draft' && (
+                            <div aria-hidden="true" className="absolute inset-0 bg-black/35 pointer-events-none" />
+                          )}
                           <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditArticle(item)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[9px] bg-white/95 text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold shadow-md transition-colors cursor-pointer"
-                            >
-                              <Pencil className="w-3 h-3" />
-                              <span>แก้ไข</span>
-                            </button>
+                            {renderQuickCardActions(item)}
                             <button
                               type="button"
                               onClick={() => handleCopyArticleLink(item.id)}
@@ -2458,7 +2577,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           {item.status === 'draft' && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-amber-700 font-medium">ฉบับร่าง</span>
+                              <span className="text-amber-700 font-medium">ซ่อนอยู่ (ร่าง)</span>
                             </>
                           )}
                         </div>
@@ -2600,15 +2719,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                 className="transition-transform duration-[1400ms] ease-out group-hover:scale-[1.05]"
                               />
                             </button>
+                            {item.status === 'draft' && (
+                              <div aria-hidden="true" className="absolute inset-0 bg-black/35 pointer-events-none" />
+                            )}
                             <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenEditArticle(item)}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[9px] bg-white/95 text-[#111111] hover:bg-[#7C3AED] hover:text-white text-[11px] font-semibold shadow-md transition-colors cursor-pointer"
-                              >
-                                <Pencil className="w-3 h-3" />
-                                <span>แก้ไข</span>
-                              </button>
+                              {renderQuickCardActions(item)}
                               <button
                                 type="button"
                                 onClick={() => handleCopyArticleLink(item.id)}
@@ -2633,7 +2748,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             {item.status === 'draft' && (
                               <>
                                 <span aria-hidden="true">·</span>
-                                <span className="text-amber-700 font-medium">ฉบับร่าง</span>
+                                <span className="text-amber-700 font-medium">ซ่อนอยู่ (ร่าง)</span>
                               </>
                             )}
                           </div>
@@ -2673,11 +2788,19 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       <span className="mx-2 text-neutral-300" aria-hidden="true">·</span>
                       เผยแพร่แล้ว <span className="font-semibold text-[#7C3AED] tabular-nums">{counts.published}</span>
                       <span className="mx-2 text-neutral-300" aria-hidden="true">·</span>
-                      ฉบับร่าง <span className="font-semibold text-neutral-700 tabular-nums">{counts.draft}</span>
+                      ซ่อนอยู่ (ร่าง) <span className="font-semibold text-neutral-700 tabular-nums">{counts.draft}</span>
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenNewArticle(categoryFilter === 'ALL' ? 'THE LATEST' : categoryFilter)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-[#111111] hover:bg-[#7C3AED] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>เพิ่มเนื้อหาใหม่</span>
+                    </button>
                     <button
                       type="button"
                       onClick={handleSeedDefaults}
@@ -2716,7 +2839,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               : 'bg-[#FAFAFA] text-neutral-600 hover:text-[#111111] border border-black/[0.06]'
                           }`}
                         >
-                          {status === 'ALL' ? 'ทุกสถานะ' : status === 'published' ? 'เผยแพร่แล้ว' : 'ฉบับร่าง'}
+                          {status === 'ALL' ? 'ทุกสถานะ' : status === 'published' ? 'เผยแพร่แล้ว' : 'ซ่อนอยู่ (ร่าง)'}
                         </button>
                       ))}
                     </div>
@@ -2808,7 +2931,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                                   : 'text-amber-700 font-medium'
                               }
                             >
-                              {item.status === 'published' ? 'เผยแพร่แล้ว' : 'ฉบับร่าง'}
+                              {item.status === 'published' ? 'เผยแพร่แล้ว' : 'ซ่อนอยู่ (ร่าง)'}
                             </span>
                           </div>
 
@@ -2856,9 +2979,19 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                             <button
                               type="button"
                               onClick={() => handleToggleStatus(item)}
-                              className="px-2.5 py-1.5 rounded-[9px] border border-black/[0.08] hover:border-[#111111] text-[11px] font-medium text-neutral-700 transition-colors cursor-pointer whitespace-nowrap"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[9px] border border-black/[0.08] hover:border-[#111111] text-[11px] font-medium text-neutral-700 transition-colors cursor-pointer whitespace-nowrap"
                             >
-                              {item.status === 'published' ? 'เก็บเป็นร่าง' : 'เผยแพร่'}
+                              {item.status === 'published' ? (
+                                <>
+                                  <EyeOff className="w-3 h-3" />
+                                  <span>ซ่อนเนื้อหา</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3 h-3 text-amber-600" />
+                                  <span>เผยแพร่</span>
+                                </>
+                              )}
                             </button>
                           </div>
 
@@ -2902,17 +3035,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                               <Eye className="w-3.5 h-3.5" />
                             </button>
 
-                            {item.isFromPocketBase && (
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteArticle(item)}
-                                aria-label="ลบบทความ"
-                                title="ลบบทความ"
-                                className="w-8 h-8 rounded-[9px] border border-black/[0.08] hover:border-red-300 text-neutral-500 hover:text-red-600 inline-flex items-center justify-center transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteArticle(item)}
+                              aria-label="ลบเนื้อหา"
+                              title="ลบเนื้อหา"
+                              className="w-8 h-8 rounded-[9px] border border-black/[0.08] hover:border-red-300 text-neutral-500 hover:text-red-600 inline-flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
                         </div>
                       </article>

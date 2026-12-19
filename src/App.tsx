@@ -50,6 +50,7 @@ import {
 import { useTouchBlogSelect } from './hooks/useTouchBlogSelect';
 import {
   fetchAllArticlesForAdmin,
+  fetchContentVisibility,
   fetchPublishedArticles,
   fetchSiteSettings,
   saveSiteSettings,
@@ -57,9 +58,11 @@ import {
 } from './services/cmsService';
 import {
   CmsArticle,
+  ContentVisibility,
   createBlankCmsArticle,
   DEFAULT_SITE_SETTINGS,
   EditorialCategory,
+  EMPTY_CONTENT_VISIBILITY,
   getCategoryDisplayLabel,
   getEffectiveCategories,
   SiteSettings,
@@ -155,18 +158,30 @@ function getAllThingsTabFromUrl(): string {
 function mergeSectionEntries(
   defaults: EditorialEntry[],
   cmsPublished: CmsArticle[],
-  categories: string[]
+  categories: string[],
+  blockedIds?: ReadonlySet<string>,
+  deletedIds?: ReadonlySet<string>
 ): EditorialEntry[] {
   const cmsById = new Map(cmsPublished.map((a) => [a.id, a]));
   const defaultIds = new Set(defaults.map((d) => d.id));
 
   const addedFromCms = cmsPublished
-    .filter((a) => categories.includes(a.category) && !defaultIds.has(a.id))
+    .filter(
+      (a) =>
+        categories.includes(a.category) &&
+        !defaultIds.has(a.id) &&
+        !deletedIds?.has(a.id)
+    )
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
 
-  const overriddenDefaults = defaults.map(
-    (def) => cmsById.get(def.id) ?? def
-  );
+  const overriddenDefaults = defaults
+    .map((def) => {
+      const cmsOverride = cmsById.get(def.id);
+      if (cmsOverride) return deletedIds?.has(def.id) ? null : cmsOverride;
+      if (blockedIds?.has(def.id)) return null;
+      return def;
+    })
+    .filter((item): item is EditorialEntry => item !== null);
 
   return [...addedFromCms, ...overriddenDefaults];
 }
@@ -185,6 +200,9 @@ export default function App() {
   const [isPocketBaseWaking, setIsPocketBaseWaking] = useState(false);
 
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
+  const [contentVisibility, setContentVisibility] = useState<ContentVisibility>(
+    EMPTY_CONTENT_VISIBILITY
+  );
   const [publishedArticles, setPublishedArticles] = useState<CmsArticle[]>([]);
   const [adminArticles, setAdminArticles] = useState<CmsArticle[]>([]);
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => checkIsAdminUrl());
@@ -355,12 +373,14 @@ export default function App() {
 
   const refreshCmsData = useCallback(async () => {
     try {
-      const [settingsResult, articlesResult] = await Promise.all([
+      const [settingsResult, articlesResult, visibilityResult] = await Promise.all([
         fetchSiteSettings(),
         fetchPublishedArticles(),
+        fetchContentVisibility(),
       ]);
       setSiteSettings(settingsResult);
       setPublishedArticles(articlesResult);
+      setContentVisibility(visibilityResult);
       if (isAdmin) {
         const allDocs = await fetchAllArticlesForAdmin();
         setAdminArticles(allDocs);
@@ -476,34 +496,76 @@ export default function App() {
     }
   }, [allThingsCategoryItems, allThingsTab]);
 
+  const deletedArticleIds = useMemo(
+    () => new Set(contentVisibility.deletedIds),
+    [contentVisibility.deletedIds]
+  );
+
+  const blockedDefaultIds = useMemo(
+    () => new Set([...contentVisibility.hiddenIds, ...contentVisibility.deletedIds]),
+    [contentVisibility.hiddenIds, contentVisibility.deletedIds]
+  );
+
+  const visiblePublishedArticles = useMemo(
+    () =>
+      effectivePublishedArticles.filter((a) => {
+        if (livePreviewArticle && a.id === livePreviewArticle.id) return true;
+        return !deletedArticleIds.has(a.id);
+      }),
+    [effectivePublishedArticles, deletedArticleIds, livePreviewArticle]
+  );
+
   const latestPosts = useMemo(() => {
     const cats = new Set([
       'THE LATEST',
       ...effectiveCategories.filter((c) => c.placement === 'latest').map((c) => c.id),
     ]);
-    return mergeSectionEntries(LATEST_POSTS, effectivePublishedArticles, Array.from(cats));
-  }, [effectiveCategories, effectivePublishedArticles]);
+    return mergeSectionEntries(
+      LATEST_POSTS,
+      visiblePublishedArticles,
+      Array.from(cats),
+      blockedDefaultIds,
+      deletedArticleIds
+    );
+  }, [effectiveCategories, visiblePublishedArticles, blockedDefaultIds, deletedArticleIds]);
 
   const arirangLyrics = useMemo(() => {
     const cats = new Set([
       'LYRICS',
       ...effectiveCategories.filter((c) => c.placement === 'lyrics').map((c) => c.id),
     ]);
-    return mergeSectionEntries(ARIRANG_LYRICS, effectivePublishedArticles, Array.from(cats));
-  }, [effectiveCategories, effectivePublishedArticles]);
+    return mergeSectionEntries(
+      ARIRANG_LYRICS,
+      visiblePublishedArticles,
+      Array.from(cats),
+      blockedDefaultIds,
+      deletedArticleIds
+    );
+  }, [effectiveCategories, visiblePublishedArticles, blockedDefaultIds, deletedArticleIds]);
 
   const storyCards = useMemo(() => {
     const cats = new Set([
       'THE STORY',
       ...effectiveCategories.filter((c) => c.placement === 'story').map((c) => c.id),
     ]);
-    return mergeSectionEntries(STORY_CARDS, effectivePublishedArticles, Array.from(cats));
-  }, [effectiveCategories, effectivePublishedArticles]);
+    return mergeSectionEntries(
+      STORY_CARDS,
+      visiblePublishedArticles,
+      Array.from(cats),
+      blockedDefaultIds,
+      deletedArticleIds
+    );
+  }, [effectiveCategories, visiblePublishedArticles, blockedDefaultIds, deletedArticleIds]);
 
   const storyArchiveList = useMemo(() => {
-    const cmsById = new Map(effectivePublishedArticles.map((a) => [a.id, a]));
-    return STORY_ARCHIVE_LIST.map((def) => cmsById.get(def.id) ?? def);
-  }, [effectivePublishedArticles]);
+    const cmsById = new Map(visiblePublishedArticles.map((a) => [a.id, a]));
+    return STORY_ARCHIVE_LIST.map((def) => {
+      const cmsOverride = cmsById.get(def.id);
+      if (cmsOverride) return deletedArticleIds.has(def.id) ? null : cmsOverride;
+      if (blockedDefaultIds.has(def.id)) return null;
+      return def;
+    }).filter((item): item is EditorialEntry => item !== null);
+  }, [visiblePublishedArticles, blockedDefaultIds, deletedArticleIds]);
 
   const criticInterviewItems = useMemo(() => {
     const cats = new Set([
@@ -513,10 +575,12 @@ export default function App() {
     ]);
     return mergeSectionEntries(
       CRITIC_INTERVIEW_ITEMS,
-      effectivePublishedArticles,
-      Array.from(cats)
+      visiblePublishedArticles,
+      Array.from(cats),
+      blockedDefaultIds,
+      deletedArticleIds
     );
-  }, [effectiveCategories, effectivePublishedArticles]);
+  }, [effectiveCategories, visiblePublishedArticles, blockedDefaultIds, deletedArticleIds]);
 
   const allThingsBtsItems = useMemo(() => {
     const cats = new Set([
@@ -528,19 +592,28 @@ export default function App() {
     ]);
     return mergeSectionEntries(
       ALL_THINGS_BTS_ITEMS,
-      effectivePublishedArticles,
-      Array.from(cats)
+      visiblePublishedArticles,
+      Array.from(cats),
+      blockedDefaultIds,
+      deletedArticleIds
     );
-  }, [allThingsCategoryItems, effectivePublishedArticles]);
+  }, [allThingsCategoryItems, visiblePublishedArticles, blockedDefaultIds, deletedArticleIds]);
 
   const btsSpeeches = useMemo(
-    () => mergeSectionEntries(BTS_SPEECHES, effectivePublishedArticles, ['สุนทรพจน์ DICE']),
-    [effectivePublishedArticles]
+    () =>
+      mergeSectionEntries(
+        BTS_SPEECHES,
+        visiblePublishedArticles,
+        ['สุนทรพจน์ DICE'],
+        blockedDefaultIds,
+        deletedArticleIds
+      ),
+    [visiblePublishedArticles, blockedDefaultIds, deletedArticleIds]
   );
 
   const allArchiveItems = useMemo(() => {
     const merged: EditorialEntry[] = [
-      ...effectivePublishedArticles,
+      ...visiblePublishedArticles,
       ...latestPosts,
       ...arirangLyrics,
       ...storyCards,
@@ -556,7 +629,7 @@ export default function App() {
       return true;
     });
   }, [
-    effectivePublishedArticles,
+    visiblePublishedArticles,
     latestPosts,
     arirangLyrics,
     storyCards,
@@ -568,7 +641,7 @@ export default function App() {
 
   const latestFeedItems = useMemo(() => {
     const merged: EditorialEntry[] = [
-      ...effectivePublishedArticles,
+      ...visiblePublishedArticles,
       ...latestPosts,
       ...storyCards,
       ...storyArchiveList,
@@ -584,7 +657,7 @@ export default function App() {
       return true;
     });
   }, [
-    effectivePublishedArticles,
+    visiblePublishedArticles,
     latestPosts,
     storyCards,
     storyArchiveList,

@@ -19,8 +19,10 @@ import {
   ArticleStatus,
   CategoryPlacement,
   CmsArticle,
+  ContentVisibility,
   DEFAULT_CATEGORIES,
   DEFAULT_SITE_SETTINGS,
+  EMPTY_CONTENT_VISIBILITY,
   normalizeEditorialCategory,
   SiteCategoryItem,
   SiteSettings,
@@ -29,6 +31,7 @@ import {
 export const SITE_SETTINGS_COLLECTION = 'site_settings';
 export const ARTICLES_COLLECTION = 'articles';
 export const ACTIVITY_LOGS_COLLECTION = 'activity_logs';
+export const CONTENT_VISIBILITY_KEY = 'content_visibility';
 
 const VALID_PLACEMENTS: ReadonlySet<CategoryPlacement> = new Set([
   'latest',
@@ -571,6 +574,123 @@ export async function saveSiteSettings(
   }
 }
 
+function normalizeVisibilityPayload(raw: unknown): ContentVisibility {
+  if (!raw || typeof raw !== 'object') {
+    return { hiddenIds: [], deletedIds: [] };
+  }
+  const rec = raw as { hiddenIds?: unknown; deletedIds?: unknown };
+  const cleanList = (arr: unknown): string[] => {
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of arr) {
+      if (typeof item !== 'string') continue;
+      const slug = sanitizeSlug(item);
+      if (!slug || seen.has(slug)) continue;
+      seen.add(slug);
+      out.push(slug);
+    }
+    return out;
+  };
+  return {
+    hiddenIds: cleanList(rec.hiddenIds),
+    deletedIds: cleanList(rec.deletedIds),
+  };
+}
+
+export async function fetchContentVisibility(): Promise<ContentVisibility> {
+  try {
+    const record = await withColdStartRetry(async () => {
+      try {
+        return await pb
+          .collection(SITE_SETTINGS_COLLECTION)
+          .getFirstListItem(`key="${CONTENT_VISIBILITY_KEY}"`);
+      } catch (err) {
+        if (err instanceof ClientResponseError && err.status === 404) {
+          return null;
+        }
+        throw err;
+      }
+    });
+    if (!record) return { hiddenIds: [], deletedIds: [] };
+    return normalizeVisibilityPayload((record as Record<string, unknown>).categories);
+  } catch (error) {
+    console.warn('Could not load content visibility from PocketBase:', error);
+    return { ...EMPTY_CONTENT_VISIBILITY, hiddenIds: [], deletedIds: [] };
+  }
+}
+
+export async function saveContentVisibility(
+  visibility: ContentVisibility,
+  uid: string
+): Promise<ContentVisibility> {
+  const sanitized = normalizeVisibilityPayload(visibility);
+  try {
+    let existingRecord: Record<string, unknown> | null = null;
+    try {
+      existingRecord = await pb
+        .collection(SITE_SETTINGS_COLLECTION)
+        .getFirstListItem(`key="${CONTENT_VISIBILITY_KEY}"`);
+    } catch (err) {
+      if (!(err instanceof ClientResponseError && err.status === 404)) {
+        throw err;
+      }
+    }
+
+    const payload = {
+      key: CONTENT_VISIBILITY_KEY,
+      categories: sanitized,
+      updatedBy: uid,
+    };
+
+    if (existingRecord && typeof existingRecord.id === 'string') {
+      await pb.collection(SITE_SETTINGS_COLLECTION).update(existingRecord.id, payload);
+    } else {
+      await pb.collection(SITE_SETTINGS_COLLECTION).create(payload);
+    }
+    return sanitized;
+  } catch (error) {
+    throw new Error(formatPocketBaseError(error, 'บันทึกสถานะการซ่อน/ลบเนื้อหาไม่สำเร็จ'));
+  }
+}
+
+export async function setArticleVisibilityState(
+  articleId: string,
+  state: 'visible' | 'hidden' | 'deleted',
+  uid: string
+): Promise<ContentVisibility> {
+  const slug = sanitizeSlug(articleId);
+  const current = await fetchContentVisibility();
+  const nextHidden = new Set(current.hiddenIds);
+  const nextDeleted = new Set(current.deletedIds);
+
+  const hadHidden = nextHidden.has(slug);
+  const hadDeleted = nextDeleted.has(slug);
+
+  if (state === 'visible') {
+    nextHidden.delete(slug);
+    nextDeleted.delete(slug);
+  } else if (state === 'hidden') {
+    nextHidden.add(slug);
+    nextDeleted.delete(slug);
+  } else {
+    nextHidden.delete(slug);
+    nextDeleted.add(slug);
+  }
+
+  const changed =
+    hadHidden !== nextHidden.has(slug) || hadDeleted !== nextDeleted.has(slug);
+  if (!changed) return current;
+
+  return saveContentVisibility(
+    {
+      hiddenIds: Array.from(nextHidden),
+      deletedIds: Array.from(nextDeleted),
+    },
+    uid
+  );
+}
+
 export async function fetchPublishedArticles(): Promise<CmsArticle[]> {
   try {
     const result = await withColdStartRetry(() =>
@@ -727,6 +847,12 @@ export async function saveArticleToPocketBase(
 
     const savedResult = mapPocketBaseRecordToArticle(savedRec as Record<string, unknown>);
 
+    await setArticleVisibilityState(
+      slug,
+      savedResult.status === 'draft' ? 'hidden' : 'visible',
+      uid
+    );
+
     if (!options?.skipLog) {
       const action: ActivityLogAction = existingData ? 'update' : 'create';
       await recordActivityLog({
@@ -755,24 +881,38 @@ export async function saveArticleToPocketBase(
 
 export async function deleteArticleFromPocketBase(
   articleId: string,
-  options?: { skipLog?: boolean; customSummary?: string }
+  options?: {
+    skipLog?: boolean;
+    customSummary?: string;
+    uid?: string;
+    fallbackSnapshot?: CmsArticle;
+    markAsDeletedDefault?: boolean;
+  }
 ): Promise<void> {
   const slug = sanitizeSlug(articleId);
   try {
     const existing = await findArticleRecordBySlug(slug);
-    if (!existing || typeof existing.id !== 'string') return;
+    let beforeSnapshot: CmsArticle | undefined = options?.fallbackSnapshot;
 
-    const beforeSnapshot = mapPocketBaseRecordToArticle(existing);
-    await pb.collection(ARTICLES_COLLECTION).delete(existing.id);
+    if (existing && typeof existing.id === 'string') {
+      beforeSnapshot = mapPocketBaseRecordToArticle(existing);
+      await pb.collection(ARTICLES_COLLECTION).delete(existing.id);
+    }
 
-    if (!options?.skipLog) {
+    if (options?.markAsDeletedDefault !== false && options?.uid) {
+      await setArticleVisibilityState(slug, 'deleted', options.uid);
+    }
+
+    if (!options?.skipLog && (existing || beforeSnapshot)) {
+      const title = beforeSnapshot?.title || slug;
       await recordActivityLog({
         targetType: 'article',
         targetId: slug,
-        targetTitle: beforeSnapshot.title || slug,
+        targetTitle: title,
         action: 'delete',
-        summary: options?.customSummary || `ลบบทความ “${beforeSnapshot.title || slug}”`,
+        summary: options?.customSummary || `ลบบทความ “${title}”`,
         beforeSnapshot,
+        actorUid: options?.uid,
       });
     }
   } catch (error) {
@@ -813,7 +953,11 @@ export async function restoreFromActivityLog(
   }
 
   if (log.action === 'create') {
-    await deleteArticleFromPocketBase(log.targetId, { skipLog: true });
+    await deleteArticleFromPocketBase(log.targetId, {
+      skipLog: true,
+      uid,
+      markAsDeletedDefault: true,
+    });
     await recordActivityLog({
       targetType: 'article',
       targetId: log.targetId,
@@ -849,22 +993,27 @@ export async function seedDefaultArticlesToPocketBase(
   uid: string
 ): Promise<number> {
   try {
-    const existingList = await pb.collection(ARTICLES_COLLECTION).getFullList({
-      fields: 'id,slug',
-    });
+    const [existingList, visibility] = await Promise.all([
+      pb.collection(ARTICLES_COLLECTION).getFullList({
+        fields: 'id,slug',
+      }),
+      fetchContentVisibility(),
+    ]);
     const existingSlugs = new Set(
       existingList.map((d) => (typeof d.slug === 'string' ? d.slug : d.id))
     );
+    const deletedSet = new Set(visibility.deletedIds);
+    const hiddenSet = new Set(visibility.hiddenIds);
 
     let count = 0;
     for (const [idx, entry] of entries.entries()) {
       const slug = sanitizeSlug(entry.id);
-      if (existingSlugs.has(slug)) continue;
+      if (existingSlugs.has(slug) || deletedSet.has(slug)) continue;
 
       const payload = buildArticlePayload(
         {
           ...entry,
-          status: 'published',
+          status: hiddenSet.has(slug) ? 'draft' : 'published',
           sortOrder: idx + 1,
         },
         slug,
