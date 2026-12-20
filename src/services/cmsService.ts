@@ -66,19 +66,23 @@ function sanitizeOptionalHttpsUrl(val: unknown, maxLen = 300): string {
   return trimmed.startsWith('https://') ? trimmed : '';
 }
 
-function sanitizeImagePath(val: unknown, maxLen = 500): string {
-  if (typeof val !== 'string') return '';
-  const trimmed = val.trim().slice(0, maxLen);
-  if (!trimmed) return '';
-  if (
+export function isValidImagePath(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  return (
     trimmed.startsWith('/') ||
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://127.0.0.1') ||
     trimmed.startsWith('http://localhost')
-  ) {
-    return trimmed;
-  }
-  return '';
+  );
+}
+
+function sanitizeImagePath(val: unknown, maxLen = 500): string {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim().slice(0, maxLen);
+  if (!trimmed) return '';
+  return isValidImagePath(trimmed) ? trimmed : '';
 }
 
 function sanitizeCategories(raw: unknown): SiteCategoryItem[] {
@@ -1038,3 +1042,117 @@ export async function seedDefaultArticlesToPocketBase(
     throw new Error(formatPocketBaseError(error, 'นำเข้าบทความตั้งต้นไม่สำเร็จ'));
   }
 }
+
+export async function saveArticleCoverImageToPocketBase(
+  article: CmsArticle,
+  imageUrl: string,
+  uid: string,
+  caption?: string
+): Promise<CmsArticle> {
+  const cleanUrl = sanitizeImagePath(imageUrl, 500);
+  if (!cleanUrl) {
+    throw new Error('ลิงก์รูปภาพไม่ถูกต้อง (ต้องขึ้นต้นด้วย https:// หรือ /)');
+  }
+  const updated: CmsArticle = {
+    ...article,
+    image: cleanUrl,
+    inlineImage: cleanUrl,
+    inlineCaption: caption !== undefined ? caption : article.inlineCaption,
+  };
+  return saveArticleToPocketBase(updated, uid, {
+    customSummary: `อัปเดตรูปปกบทความ “${article.title || article.id}”`,
+  });
+}
+
+export interface CmsBackupPayload {
+  version: 1;
+  exportedAt: string;
+  sourceOrigin: string;
+  siteSettings: SiteSettings;
+  contentVisibility: ContentVisibility;
+  articles: CmsArticle[];
+}
+
+export function buildCmsBackupPayload(input: {
+  siteSettings: SiteSettings;
+  contentVisibility: ContentVisibility;
+  articles: CmsArticle[];
+}): CmsBackupPayload {
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    sourceOrigin: typeof window !== 'undefined' ? window.location.origin : '',
+    siteSettings: input.siteSettings,
+    contentVisibility: input.contentVisibility,
+    articles: input.articles,
+  };
+}
+
+export async function importCmsBackupToPocketBase(
+  raw: unknown,
+  uid: string
+): Promise<{
+  articlesCount: number;
+  settingsImported: boolean;
+  visibilityImported: boolean;
+  siteSettings?: SiteSettings;
+  contentVisibility?: ContentVisibility;
+}> {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('รูปแบบไฟล์สำรองไม่ถูกต้อง');
+  }
+  const data = raw as Partial<CmsBackupPayload>;
+
+  let settingsImported = false;
+  let savedSettings: SiteSettings | undefined;
+  if (data.siteSettings && typeof data.siteSettings === 'object') {
+    savedSettings = await saveSiteSettings(data.siteSettings as SiteSettings, uid, {
+      skipLog: true,
+    });
+    settingsImported = true;
+  }
+
+  let visibilityImported = false;
+  let savedVisibility: ContentVisibility | undefined;
+  if (data.contentVisibility && typeof data.contentVisibility === 'object') {
+    savedVisibility = await saveContentVisibility(
+      data.contentVisibility as ContentVisibility,
+      uid
+    );
+    visibilityImported = true;
+  }
+
+  let articlesCount = 0;
+  if (Array.isArray(data.articles)) {
+    for (const item of data.articles) {
+      if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
+      await saveArticleToPocketBase(
+        {
+          ...item,
+          pbRecordId: undefined,
+        } as CmsArticle,
+        uid,
+        { skipLog: true }
+      );
+      articlesCount += 1;
+    }
+  }
+
+  await recordActivityLog({
+    targetType: 'siteSettings',
+    targetId: 'json-import',
+    targetTitle: 'นำเข้าข้อมูลสำรอง (JSON)',
+    action: 'restore',
+    summary: `นำเข้าข้อมูลสำรอง: บทความ ${articlesCount} รายการ${settingsImported ? ' + ตั้งค่าเว็บ' : ''}${visibilityImported ? ' + สถานะซ่อน/ลบ' : ''}`,
+    actorUid: uid,
+  });
+
+  return {
+    articlesCount,
+    settingsImported,
+    visibilityImported,
+    siteSettings: savedSettings,
+    contentVisibility: savedVisibility,
+  };
+}
+

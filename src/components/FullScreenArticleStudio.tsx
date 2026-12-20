@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -41,6 +41,7 @@ interface FullScreenArticleStudioProps {
   onDelete?: () => Promise<void> | void;
   onOpenFullArticleView?: (entry: EditorialEntry) => void;
   onDraftChange?: (draft: CmsArticle) => void;
+  onAutoSaveCoverImage?: (imageUrl: string, caption?: string) => Promise<void> | void;
   onPeekMainSite?: () => void;
   lockBodyScroll?: boolean;
 }
@@ -58,6 +59,7 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
   onDelete,
   onOpenFullArticleView,
   onDraftChange,
+  onAutoSaveCoverImage,
   onPeekMainSite,
   lockBodyScroll = true,
 }) => {
@@ -65,10 +67,29 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
   const [layoutMode, setLayoutMode] = useState<StudioLayoutMode>('split');
   const [previewSurface, setPreviewSurface] = useState<PreviewSurface>('article');
   const [previewViewport, setPreviewViewport] = useState<PreviewViewport>('desktop');
+  const [isDirty, setIsDirty] = useState(false);
+  const [confirmExit, setConfirmExit] = useState(false);
+  const submitTriggerRef = useRef<(() => void) | null>(null);
 
   useBodyScrollLock(lockBodyScroll);
 
   const formId = 'fullscreen-studio-article-form';
+
+  const requestClose = () => {
+    if (isDirty && !saving) {
+      setConfirmExit(true);
+      return;
+    }
+    onCancel();
+  };
+
+  const handleHeaderSaveClick = () => {
+    if (submitTriggerRef.current) {
+      submitTriggerRef.current();
+    } else {
+      void onSave(liveDraft);
+    }
+  };
 
   const previewEntry = useMemo<EditorialEntry>(() => {
     const fallbackTitle = isNew ? 'ชื่อเรื่องบทความใหม่ของคุณ' : 'ชื่อเรื่องบทความ';
@@ -115,7 +136,7 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
         <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={requestClose}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[10px] border border-neutral-200 bg-white hover:border-[#111111] hover:bg-neutral-50 text-xs font-medium text-[#111111] active:scale-[0.97] transition-all cursor-pointer shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
@@ -132,9 +153,14 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
               />
             </div>
             <span className="text-neutral-300" aria-hidden="true">/</span>
-            <span className="text-xs font-semibold text-[#111111] truncate max-w-[220px] xl:max-w-[320px]">
+            <span className="text-xs font-semibold text-[#111111] truncate max-w-[200px] xl:max-w-[280px]">
               {liveDraft.title.trim() || (isNew ? 'เขียนบทความใหม่' : 'แก้ไขบทความ')}
             </span>
+            {isDirty && (
+              <span className="text-[11px] font-medium text-amber-700 shrink-0">
+                · ยังไม่บันทึก
+              </span>
+            )}
           </div>
         </div>
 
@@ -195,10 +221,14 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
           )}
 
           <button
-            type="submit"
-            form={formId}
+            type="button"
+            onClick={handleHeaderSaveClick}
             disabled={saving}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] bg-[#111111] hover:bg-[#7C3AED] text-white text-xs font-semibold active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap disabled:opacity-60"
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-[10px] text-white text-xs font-semibold active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap disabled:opacity-60 ${
+              isDirty
+                ? 'bg-[#7C3AED] hover:bg-[#6D28D9]'
+                : 'bg-[#111111] hover:bg-[#7C3AED]'
+            }`}
           >
             <Save className="w-3.5 h-3.5" />
             <span>{saving ? 'กำลังบันทึก...' : 'บันทึกบทความ'}</span>
@@ -206,7 +236,7 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
 
           <button
             type="button"
-            onClick={onCancel}
+            onClick={requestClose}
             aria-label="ปิดหน้าต่างแก้ไข"
             className="w-9 h-9 rounded-[10px] border border-neutral-200 text-neutral-600 hover:text-[#111111] hover:border-neutral-400 hover:bg-neutral-50 active:scale-[0.95] inline-flex items-center justify-center transition-all cursor-pointer shrink-0"
           >
@@ -214,6 +244,50 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
           </button>
         </div>
       </header>
+
+      {/* PERSISTENT ERROR / UNSAVED EXIT BANNER (Visible even in full-screen preview mode) */}
+      {errorMsg && (
+        <div className="shrink-0 bg-red-50 border-b border-red-200 px-4 sm:px-6 py-2.5 text-xs text-red-700 font-medium">
+          {errorMsg}
+        </div>
+      )}
+
+      {confirmExit && (
+        <div className="shrink-0 bg-amber-50 border-b border-amber-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+          <span className="font-medium">
+            คุณมีการแก้ไขหรือรูปภาพที่ยังไม่ได้บันทึก (ระบบเก็บฉบับร่างชั่วคราวในเครื่องไว้ให้แล้ว)
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmExit(false);
+                handleHeaderSaveClick();
+              }}
+              className="px-3 py-1 rounded-[8px] bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold cursor-pointer"
+            >
+              บันทึกทันที
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmExit(false);
+                onCancel();
+              }}
+              className="px-3 py-1 rounded-[8px] border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 font-medium cursor-pointer"
+            >
+              ออกโดยยังไม่บันทึก
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmExit(false)}
+              className="px-2.5 py-1 text-neutral-600 hover:text-[#111111] font-medium cursor-pointer"
+            >
+              แก้ไขต่อ
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MAIN FULL-SCREEN WORKSPACE */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
@@ -243,9 +317,12 @@ export const FullScreenArticleStudio: React.FC<FullScreenArticleStudioProps> = (
               hideInlinePreview
               compactColumns={layoutMode === 'split'}
               onSave={onSave}
-              onCancel={onCancel}
+              onCancel={requestClose}
               onDelete={onDelete}
               onDraftChange={handleDraftUpdate}
+              onAutoSaveCoverImage={onAutoSaveCoverImage}
+              submitTriggerRef={submitTriggerRef}
+              onDirtyChange={setIsDirty}
               onPreview={(entry) => {
                 handleDraftUpdate(entry as CmsArticle);
                 if (onOpenFullArticleView) {

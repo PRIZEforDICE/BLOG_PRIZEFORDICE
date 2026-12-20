@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Copy,
   Database,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -24,6 +25,7 @@ import {
   Save,
   Search,
   Trash2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -36,14 +38,17 @@ import {
   signOutAdmin,
 } from '../pocketbase';
 import {
+  buildCmsBackupPayload,
   createBlogAdminAccount,
   deleteArticleFromPocketBase,
   fetchActivityLogs,
   fetchAdminProfiles,
   fetchAllArticlesForAdmin,
   fetchContentVisibility,
+  importCmsBackupToPocketBase,
   restoreFromActivityLog,
   revokeAdminRole,
+  saveArticleCoverImageToPocketBase,
   saveArticleToPocketBase,
   saveSiteSettings,
   seedDefaultArticlesToPocketBase,
@@ -207,6 +212,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   const [newAdminRole, setNewAdminRole] = useState<'admin' | 'editor'>('admin');
   const [savingAdminRole, setSavingAdminRole] = useState(false);
   const [mediaAssets, setMediaAssets] = useState<MediaAssetItem[]>([]);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setSettingsDraft(siteSettings);
@@ -633,6 +640,87 @@ export const AdminPage: React.FC<AdminPageProps> = ({
       showToast(msg);
     } finally {
       setSavingArticle(false);
+    }
+  };
+
+  const handleAutoSaveCoverImage = async (imageUrl: string, caption?: string) => {
+    if (!user || !editingArticle || isNewArticle) return;
+    const saved = await saveArticleCoverImageToPocketBase(
+      editingArticle,
+      imageUrl,
+      user.uid,
+      caption
+    );
+    setPocketBaseArticles((prev) => {
+      const filtered = prev.filter((item) => item.id !== saved.id);
+      return [saved, ...filtered];
+    });
+    setEditingArticle((cur) =>
+      cur && cur.id === saved.id
+        ? {
+            ...cur,
+            pbRecordId: saved.pbRecordId,
+            isFromPocketBase: true,
+            image: saved.image,
+            inlineImage: saved.inlineImage,
+            inlineCaption: saved.inlineCaption,
+          }
+        : cur
+    );
+    await Promise.all([onArticlesUpdated(), refreshLogs()]);
+    showToast('บันทึกรูปปกลงบทความเรียบร้อยแล้ว');
+  };
+
+  const handleExportBackupJson = () => {
+    try {
+      const payload = buildCmsBackupPayload({
+        siteSettings: settingsDraft,
+        contentVisibility,
+        articles: mergedAdminArticles,
+      });
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `prizefordice-backup-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('ส่งออกไฟล์สำรองข้อมูล (.json) เรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ส่งออกไฟล์สำรองไม่สำเร็จ');
+    }
+  };
+
+  const handleImportBackupJson = async (file: File | undefined | null) => {
+    if (!file || !user || backupBusy) return;
+    setBackupBusy(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const result = await importCmsBackupToPocketBase(parsed, user.uid);
+      if (result.siteSettings) {
+        setSettingsDraft(result.siteSettings);
+        onSiteSettingsSaved(result.siteSettings);
+      }
+      if (result.contentVisibility) {
+        setContentVisibility(result.contentVisibility);
+      }
+      const refreshed = await fetchAllArticlesForAdmin();
+      setPocketBaseArticles(refreshed);
+      await Promise.all([onArticlesUpdated(), refreshLogs()]);
+      showToast(`นำเข้าข้อมูลสำเร็จ (${result.articlesCount} บทความ)`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'นำเข้าไฟล์สำรองไม่สำเร็จ');
+    } finally {
+      setBackupBusy(false);
+      if (backupFileInputRef.current) {
+        backupFileInputRef.current.value = '';
+      }
     }
   };
 
@@ -1289,6 +1377,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             siteSettings={{ ...settingsDraft, categories: effectiveCategories }}
             relatedEntries={mergedAdminArticles}
             onSave={handleSaveArticle}
+            onAutoSaveCoverImage={!isNewArticle ? handleAutoSaveCoverImage : undefined}
             onCancel={() => {
               setEditingArticle(null);
               setIsNewArticle(false);
@@ -3622,18 +3711,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                       </div>
                     </div>
 
-                    {/* PocketBase Storage Optimization & Backup Guide */}
-                    <div className="bg-[#FAF8FF] border border-purple-200/70 rounded-[24px] p-6 space-y-3">
+                    {/* PocketBase Storage Optimization & Backup / Sync Guide */}
+                    <div className="bg-[#FAF8FF] border border-purple-200/70 rounded-[24px] p-6 space-y-4">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-sm font-bold text-[#111111]">
                           <HardDrive className="w-4 h-4 text-[#7C3AED]" />
-                          <span>พื้นที่จัดเก็บ PocketBase &amp; สำรองข้อมูล</span>
+                          <span>พื้นที่จัดเก็บ PocketBase &amp; สำรอง/ซิงก์ข้อมูล</span>
                         </div>
                         <span className="text-[11px] font-mono text-[#7C3AED] font-semibold">
                           {mediaAssets.length} ไฟล์
                         </span>
                       </div>
-                      <div className="text-xs text-neutral-700 space-y-1">
+                      <div className="text-xs text-neutral-700 space-y-1.5">
                         <div>
                           พื้นที่รูปภาพที่อัปโหลดรวม:{' '}
                           <span className="font-semibold text-[#111111]">
@@ -3646,8 +3735,41 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                           (เป้าหมายบีบอัด WebP ~100–250 KB/รูป, พื้นที่โฮสต์รวม 20 GB)
                         </div>
                         <p className="text-[11px] text-neutral-500 leading-relaxed">
-                          ระบบตรวจสอบชื่อแฮชซ้ำอัตโนมัติ (SHA-256) และป้องกันการลบรูปที่ยังถูกอ้างอิงในบทความ สามารถสำรองฐานข้อมูล + ไฟล์ทั้งหมดได้ตลอดเวลาที่{' '}
+                          ระบบตรวจสอบชื่อแฮชซ้ำอัตโนมัติ (SHA-256) และป้องกันการลบรูปที่ยังถูกอ้างอิงในบทความ สามารถสำรองฐานข้อมูล + ไฟล์ทั้งหมดได้ที่{' '}
                           <span className="font-mono text-[#111111]">/_/ → Settings → Backups</span>
+                        </p>
+                      </div>
+
+                      <div className="pt-3 border-t border-purple-200/60 space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={handleExportBackupJson}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-white border border-purple-200 hover:border-[#7C3AED] text-xs font-semibold text-[#111111] transition-colors cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5 text-[#7C3AED]" />
+                            <span>ส่งออกข้อมูล (JSON)</span>
+                          </button>
+
+                          <input
+                            ref={backupFileInputRef}
+                            type="file"
+                            accept="application/json,.json"
+                            className="hidden"
+                            onChange={(e) => void handleImportBackupJson(e.target.files?.[0])}
+                          />
+                          <button
+                            type="button"
+                            disabled={backupBusy}
+                            onClick={() => backupFileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] bg-[#111111] hover:bg-[#7C3AED] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{backupBusy ? 'กำลังนำเข้า...' : 'นำเข้าข้อมูล (JSON)'}</span>
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-neutral-500 leading-relaxed">
+                          หมายเหตุการซิงก์: หน้าเว็บจริง (<span className="font-mono">blog.prizefordice.com</span>) กับหน้าพรีวิว Google AI Studio (<span className="font-mono">*.run.app</span>) แยกโดเมนกัน และ Hostinger มีระบบป้องกัน <span className="font-mono">hcdn</span> บล็อกการเชื่อมต่อข้ามโดเมน หากต้องการซิงก์อัตโนมัติต้องตั้งค่า <span className="font-mono">VITE_POCKETBASE_URL</span> และเปิดยกเว้น CORS/hcdn บน <span className="font-mono">/api/*</span>
                         </p>
                       </div>
                     </div>

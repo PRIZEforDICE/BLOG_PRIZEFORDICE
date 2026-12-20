@@ -394,6 +394,24 @@ export default function App() {
     refreshCmsData();
   }, [refreshCmsData]);
 
+  // Refresh public/admin data when user switches back to this tab (throttled, no polling)
+  useEffect(() => {
+    let lastRefreshAt = Date.now();
+    const handleFocusRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastRefreshAt < 15000) return;
+      lastRefreshAt = now;
+      void refreshCmsData();
+    };
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleFocusRefresh);
+    return () => {
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleFocusRefresh);
+    };
+  }, [refreshCmsData]);
+
   const saveInlineSetting = useCallback(
     async (patch: Partial<SiteSettings>) => {
       if (!user || !isAdmin) return;

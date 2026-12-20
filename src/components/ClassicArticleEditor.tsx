@@ -65,6 +65,9 @@ interface ClassicArticleEditorProps {
   onDelete?: () => Promise<void> | void;
   onPreview: (entry: EditorialEntry) => void;
   onDraftChange?: (draft: CmsArticle) => void;
+  onAutoSaveCoverImage?: (imageUrl: string, caption?: string) => Promise<void> | void;
+  submitTriggerRef?: React.MutableRefObject<(() => void) | null>;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 type EditorTabMode = 'visual' | 'text';
@@ -277,12 +280,21 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
   onDelete,
   onPreview,
   onDraftChange,
+  onAutoSaveCoverImage,
+  submitTriggerRef,
+  onDirtyChange,
 }) => {
   const effectiveCategories = useMemo(
     () => getEffectiveCategories(categories),
     [categories]
   );
   const [draft, setDraft] = useState<CmsArticle>(article);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [coverImgBroken, setCoverImgBroken] = useState(false);
+  const [coverSaveState, setCoverSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [coverSaveMessage, setCoverSaveMessage] = useState<string | null>(null);
+  const [pendingRecoveryDraft, setPendingRecoveryDraft] = useState<CmsArticle | null>(null);
+  const initialSnapshotRef = useRef<string>('');
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [mode, setMode] = useState<EditorTabMode>('visual');
   const [showLivePreview, setShowLivePreview] = useState(false);
@@ -338,10 +350,16 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
   const savedRangeRef = useRef<Range | null>(null);
   const lastArticleKeyRef = useRef<string>('');
 
-  // Sync whenever switching to a different article prop
+  // Sync ONLY when switching to a different article (never wipe active unsaved edits on parent re-render)
   useEffect(() => {
     const nextKey = `${article.id}::${isNew ? 'new' : 'edit'}`;
+    if (lastArticleKeyRef.current === nextKey) return;
+
     setDraft(article);
+    setLocalError(null);
+    setCoverImgBroken(false);
+    setCoverSaveState('idle');
+    setCoverSaveMessage(null);
     setSlugInput(article.id);
     setEditingSlug(false);
     setTextBuffer((article.body || []).join('\n\n'));
@@ -354,7 +372,56 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
       Boolean(article.callouts?.length || article.bulletHighlights?.length)
     );
 
-    if (editorRef.current && (lastArticleKeyRef.current !== nextKey || mode === 'visual')) {
+    initialSnapshotRef.current = JSON.stringify({
+      title: article.title,
+      category: article.category,
+      status: article.status,
+      author: article.author,
+      date: article.date,
+      readTime: article.readTime,
+      image: article.image || '',
+      inlineImage: article.inlineImage || '',
+      inlineCaption: article.inlineCaption || '',
+      heroBgText: article.heroBgText || '',
+      leadHeading: article.leadHeading || '',
+      excerpt: article.excerpt || '',
+      body: article.body || [''],
+    });
+
+    // Check if there is an unsaved local draft backup from a prior accidental close/refresh
+    try {
+      const storageKey = `pfd_unsaved_draft_v1:${article.id}`;
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { savedAt?: number; draft?: CmsArticle };
+        if (parsed?.draft && typeof parsed.draft === 'object' && parsed.draft.id === article.id) {
+          const parsedSig = JSON.stringify({
+            title: parsed.draft.title,
+            category: parsed.draft.category,
+            status: parsed.draft.status,
+            author: parsed.draft.author,
+            date: parsed.draft.date,
+            readTime: parsed.draft.readTime,
+            image: parsed.draft.image || '',
+            inlineImage: parsed.draft.inlineImage || '',
+            inlineCaption: parsed.draft.inlineCaption || '',
+            heroBgText: parsed.draft.heroBgText || '',
+            leadHeading: parsed.draft.leadHeading || '',
+            excerpt: parsed.draft.excerpt || '',
+            body: parsed.draft.body || [''],
+          });
+          setPendingRecoveryDraft(parsedSig !== initialSnapshotRef.current ? parsed.draft : null);
+        } else {
+          setPendingRecoveryDraft(null);
+        }
+      } else {
+        setPendingRecoveryDraft(null);
+      }
+    } catch {
+      setPendingRecoveryDraft(null);
+    }
+
+    if (editorRef.current) {
       populateEditorFromBody(editorRef.current, article.body || ['']);
     }
     lastArticleKeyRef.current = nextKey;
@@ -589,11 +656,68 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
     };
   };
 
+  const clearSavedDraftBackup = (targetId: string) => {
+    try {
+      window.localStorage.removeItem(`pfd_unsaved_draft_v1:${targetId}`);
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const executeSave = async () => {
+    const prepared = buildPreparedDraft();
+    if (!prepared.title.trim()) {
+      setLocalError('กรุณากรอกชื่อเรื่องบทความก่อนบันทึก');
+      return;
+    }
+    if (!prepared.date.trim()) {
+      setLocalError('กรุณากรอกวันที่เผยแพร่บทความก่อนบันทึก');
+      return;
+    }
+    const rawImg = (prepared.image || '').trim();
+    if (
+      rawImg &&
+      !isSafeMediaUrl(rawImg)
+    ) {
+      setLocalError('ลิงก์รูปปกไม่ถูกต้อง กรุณาใช้ลิงก์ที่ขึ้นต้นด้วย https:// หรือ / เท่านั้น');
+      return;
+    }
+    setLocalError(null);
+    await onSave(prepared);
+    clearSavedDraftBackup(article.id);
+    clearSavedDraftBackup(prepared.id);
+    initialSnapshotRef.current = JSON.stringify({
+      title: prepared.title,
+      category: prepared.category,
+      status: prepared.status,
+      author: prepared.author,
+      date: prepared.date,
+      readTime: prepared.readTime,
+      image: prepared.image || '',
+      inlineImage: prepared.inlineImage || '',
+      inlineCaption: prepared.inlineCaption || '',
+      heroBgText: prepared.heroBgText || '',
+      leadHeading: prepared.leadHeading || '',
+      excerpt: prepared.excerpt || '',
+      body: prepared.body || [''],
+    });
+    setPendingRecoveryDraft(null);
+  };
+
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const prepared = buildPreparedDraft();
-    await onSave(prepared);
+    await executeSave();
   };
+
+  useEffect(() => {
+    if (!submitTriggerRef) return;
+    submitTriggerRef.current = () => {
+      void executeSave();
+    };
+    return () => {
+      submitTriggerRef.current = null;
+    };
+  });
 
   const handleCopyPermalink = async () => {
     const url = getArticleShareUrl(draft.id);
@@ -652,6 +776,48 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
     onDraftChange?.(preparedLiveDraft);
   }, [preparedLiveDraft, onDraftChange]);
 
+  const currentSig = useMemo(
+    () =>
+      JSON.stringify({
+        title: preparedLiveDraft.title,
+        category: preparedLiveDraft.category,
+        status: preparedLiveDraft.status,
+        author: preparedLiveDraft.author,
+        date: preparedLiveDraft.date,
+        readTime: preparedLiveDraft.readTime,
+        image: preparedLiveDraft.image || '',
+        inlineImage: preparedLiveDraft.inlineImage || '',
+        inlineCaption: preparedLiveDraft.inlineCaption || '',
+        heroBgText: preparedLiveDraft.heroBgText || '',
+        leadHeading: preparedLiveDraft.leadHeading || '',
+        excerpt: preparedLiveDraft.excerpt || '',
+        body: preparedLiveDraft.body || [''],
+      }),
+    [preparedLiveDraft]
+  );
+
+  const isDirty = Boolean(initialSnapshotRef.current && currentSig !== initialSnapshotRef.current);
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  // Debounced localStorage backup of unsaved edits so closing/refreshing never loses work
+  useEffect(() => {
+    if (!isDirty) return;
+    const timer = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(
+          `pfd_unsaved_draft_v1:${article.id}`,
+          JSON.stringify({ savedAt: Date.now(), draft: preparedLiveDraft })
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [article.id, isDirty, preparedLiveDraft]);
+
   const stats = useMemo(() => {
     const blocks = (preparedLiveDraft.body || []).filter(
       (s) => s.trim().length > 0
@@ -662,11 +828,45 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
     return { blocks: blocks.length, chars, words };
   }, [preparedLiveDraft.body]);
 
+  const combinedError = localError || errorMsg;
+
   return (
-    <form id={formId} onSubmit={handleFormSubmit} className="space-y-5">
-      {errorMsg && (
+    <form id={formId} noValidate onSubmit={handleFormSubmit} className="space-y-5">
+      {pendingRecoveryDraft && (
+        <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+          <span>พบฉบับร่างและรูปภาพที่คุณแก้ค้างไว้ล่าสุดในเครื่องนี้</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(pendingRecoveryDraft);
+                setTextBuffer((pendingRecoveryDraft.body || []).join('\n\n'));
+                if (editorRef.current && mode === 'visual') {
+                  populateEditorFromBody(editorRef.current, pendingRecoveryDraft.body || ['']);
+                }
+                setPendingRecoveryDraft(null);
+              }}
+              className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+            >
+              กู้คืนฉบับร่าง
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearSavedDraftBackup(article.id);
+                setPendingRecoveryDraft(null);
+              }}
+              className="px-2.5 py-1 rounded-lg border border-amber-300 text-amber-900 hover:bg-amber-100 font-medium cursor-pointer"
+            >
+              ละทิ้ง
+            </button>
+          </div>
+        </div>
+      )}
+
+      {combinedError && (
         <div className="px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
-          {errorMsg}
+          {combinedError}
         </div>
       )}
 
@@ -1754,21 +1954,63 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
                   src={draft.image || CURATED_EDITORIAL_IMAGES[0].path}
                   alt={draft.title || 'Featured Image'}
                   referrerPolicy="no-referrer"
+                  onLoad={() => setCoverImgBroken(false)}
+                  onError={() => setCoverImgBroken(true)}
                   className="w-full h-full object-cover"
                 />
               </div>
 
+              {coverImgBroken && (
+                <div className="px-2.5 py-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-snug">
+                  โหลดรูปตัวอย่างจากลิงก์นี้ไม่สำเร็จ (หากเปิดในพรีวิว Google AI Studio ไฟล์ที่อยู่บนเซิร์ฟเวอร์ Hostinger อาจต้องตั้งค่า <span className="font-mono">VITE_POCKETBASE_URL</span> หรือตรวจสอบลิงก์รูป)
+                </div>
+              )}
+
               <ImageDeviceUploader
                 variant="compact"
                 buttonLabel="อัปโหลดรูปปกจากเครื่อง"
-                onUploaded={(uploadedUrl) => {
+                onUploaded={async (uploadedUrl) => {
+                  setCoverImgBroken(false);
                   setDraft((prev) => ({
                     ...prev,
                     image: uploadedUrl,
                     inlineImage: uploadedUrl,
                   }));
+                  if (!isNew && onAutoSaveCoverImage) {
+                    setCoverSaveState('saving');
+                    setCoverSaveMessage('กำลังบันทึกรูปปกลงบทความ...');
+                    try {
+                      await onAutoSaveCoverImage(uploadedUrl, draft.inlineCaption);
+                      setCoverSaveState('saved');
+                      setCoverSaveMessage('บันทึกรูปปกลงบทความเรียบร้อยแล้ว');
+                    } catch (err) {
+                      setCoverSaveState('error');
+                      setCoverSaveMessage(
+                        err instanceof Error
+                          ? `บันทึกรูปปกลงบทความไม่สำเร็จ: ${err.message}`
+                          : 'บันทึกรูปปกลงบทความไม่สำเร็จ'
+                      );
+                    }
+                  } else {
+                    setCoverSaveState('saved');
+                    setCoverSaveMessage('เลือกรูปปกแล้ว — กด “บันทึกบทความ” เพื่อบันทึกขึ้นเว็บ');
+                  }
                 }}
               />
+
+              {coverSaveMessage && (
+                <div
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] leading-snug ${
+                    coverSaveState === 'error'
+                      ? 'bg-red-50 text-red-700 border border-red-200'
+                      : coverSaveState === 'saving'
+                        ? 'bg-purple-50 text-[#6D28D9] border border-purple-200'
+                        : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  }`}
+                >
+                  {coverSaveMessage}
+                </div>
+              )}
 
               <button
                 type="button"
@@ -1820,16 +2062,24 @@ export const ClassicArticleEditor: React.FC<ClassicArticleEditorProps> = ({
                   type="text"
                   maxLength={500}
                   value={draft.image || ''}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setCoverImgBroken(false);
+                    setCoverSaveState('idle');
+                    setCoverSaveMessage(null);
                     setDraft({
                       ...draft,
                       image: e.target.value,
                       inlineImage: e.target.value,
-                    })
-                  }
+                    });
+                  }}
                   placeholder="/src/assets/... หรือ https://..."
                   className="w-full px-2.5 py-1.5 rounded-lg bg-[#FAF8FF]/70 focus:bg-white border border-neutral-200 text-[11px] focus:outline-none focus:border-[#7C3AED]"
                 />
+                {Boolean(draft.image?.trim()) && !isSafeMediaUrl(draft.image || '') && (
+                  <p className="text-[10.5px] text-red-600 leading-snug">
+                    ลิงก์รูปต้องขึ้นต้นด้วย https:// หรือ / เท่านั้น (เช่น /api/files/...)
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1">

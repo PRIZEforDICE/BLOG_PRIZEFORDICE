@@ -26,6 +26,7 @@ import {
   deleteArticleFromPocketBase,
   fetchAdminProfiles,
   revokeAdminRole,
+  saveArticleCoverImageToPocketBase,
   saveArticleToPocketBase,
   saveSiteSettings,
   toggleBlogAdminActive,
@@ -112,6 +113,12 @@ export const QuickArticleDrawer: React.FC<QuickArticleDrawerProps> = ({
     }
   };
 
+  const handleAutoSaveCoverImage = async (imageUrl: string, caption?: string) => {
+    if (!user || !article || isNew) return;
+    const saved = await saveArticleCoverImageToPocketBase(article, imageUrl, user.uid, caption);
+    await onSaved(saved);
+  };
+
   const handleDelete = async () => {
     if (!article || isNew || !user) return;
     setDeleting(true);
@@ -185,6 +192,7 @@ export const QuickArticleDrawer: React.FC<QuickArticleDrawerProps> = ({
               onCancel={handleClose}
               onDelete={!isNew ? handleDelete : undefined}
               onDraftChange={(liveDraft) => onDraftChange?.(liveDraft)}
+              onAutoSaveCoverImage={!isNew ? handleAutoSaveCoverImage : undefined}
               onPeekMainSite={() => setPeeking(true)}
               onOpenFullArticleView={(entry) => {
                 onDraftChange?.(entry as CmsArticle);
