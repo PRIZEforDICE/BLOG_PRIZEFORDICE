@@ -711,7 +711,12 @@ export default function App() {
       cleanPath !== 'all-things-dice' &&
       cleanPath !== 'all-things'
     ) {
-      const decoded = decodeURIComponent(cleanPath);
+      let decoded = cleanPath;
+      try {
+        decoded = decodeURIComponent(cleanPath);
+      } catch {
+        decoded = cleanPath;
+      }
       return allArchiveItems.find((item) => item.id === decoded) || null;
     }
     return null;
@@ -1365,7 +1370,7 @@ export default function App() {
                       onAddArticle={() => openNewArticleDrawer('THE LATEST')}
                     />
                   )}
-                  {effectiveSiteSettings.showLatestSection && (
+                  {effectiveSiteSettings.showLatestSection && latestLead && (
                     <section
                       id="latest"
                       aria-label={effectiveSiteSettings.latestHeading}
@@ -1634,7 +1639,7 @@ export default function App() {
                 extraLabel="แก้ไข Marquee"
               />
             )}
-            {effectiveSiteSettings.showStorySection && (
+            {effectiveSiteSettings.showStorySection && (leadStory || secondaryStories.length > 0 || localizedStoryArchiveList.length > 0) && (
               <ScrollStoryMarqueeSection
                 topText={effectiveSiteSettings.marqueeTopText}
                 bottomText="ALWAYS FOR DICE"
@@ -1644,6 +1649,7 @@ export default function App() {
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-7 xl:gap-9 items-start">
                   {/* Left Column: Large Featured Photo overlapping Marquee + 2 cards underneath */}
                   <div className="lg:col-span-6 space-y-4 lg:space-y-5">
+                    {leadStory && (
                     <motion.article
                       initial={{ opacity: 0, y: 28, scale: 0.992 }}
                       whileInView={{ opacity: 1, y: 0, scale: 1 }}
@@ -1687,6 +1693,7 @@ export default function App() {
                         </div>
                       </div>
                     </motion.article>
+                    )}
 
                     <div className="grid grid-cols-2 gap-4 lg:gap-5">
                       {secondaryStories.map((story, idx) => (
@@ -1897,6 +1904,7 @@ export default function App() {
               {/* Top 3-Column Feature Showcase */}
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-stretch">
                 {/* Left Side Card */}
+                {criticDisplay.left && (
                 <motion.article
                   initial={{ opacity: 0, y: 26, scale: 0.992 }}
                   whileInView={{ opacity: 1, y: 0, scale: 1 }}
@@ -1941,8 +1949,10 @@ export default function App() {
                     </div>
                   </div>
                 </motion.article>
+                )}
 
                 {/* Center Wide Feature Overlay Card */}
+                {criticDisplay.center && (
                 <motion.article
                   initial={{ opacity: 0, y: 28, scale: 0.992 }}
                   whileInView={{ opacity: 1, y: 0, scale: 1 }}
@@ -1991,8 +2001,10 @@ export default function App() {
                     </div>
                   </div>
                 </motion.article>
+                )}
 
                 {/* Right Side Card */}
+                {criticDisplay.right && (
                 <motion.article
                   initial={{ opacity: 0, y: 26, scale: 0.992 }}
                   whileInView={{ opacity: 1, y: 0, scale: 1 }}
@@ -2037,6 +2049,7 @@ export default function App() {
                     </div>
                   </div>
                 </motion.article>
+                )}
               </div>
 
               {/* Bottom 4-Column Row */}

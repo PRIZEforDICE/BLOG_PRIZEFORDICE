@@ -21,6 +21,10 @@ export class FirebaseErrorBoundary extends React.Component<
     };
   }
 
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('Application render error:', error, info?.componentStack);
+  }
+
   render() {
     if (this.state.hasError) {
       let friendly = this.state.message;
